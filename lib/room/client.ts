@@ -163,7 +163,18 @@ export class RoomConnection {
     this.refresh();
   }
 
-  async sendControl(data: unknown) {
+  async rename(name: string) {
+    this.notifyRoom(await this.action<RoomSnapshot>({ action: "rename", name }));
+  }
+
+  async sendControl(data: unknown, usePeerChannel = false) {
+    if (usePeerChannel && this.role === "host") {
+      const message = JSON.stringify({ type: "capture-control", data });
+      for (const { channel } of this.peers.values()) {
+        if (channel?.readyState !== "open") continue;
+        try { channel.send(message); } catch { /* The room poll still carries the command. */ }
+      }
+    }
     await this.action({ action: "control", data });
   }
 
@@ -221,8 +232,8 @@ export class RoomConnection {
     };
   }
 
-  private action(data: Record<string, unknown>) {
-    return api(path(this.code), { ...jsonPost(data, this.headers()), signal: this.abort.signal });
+  private action<T = unknown>(data: Record<string, unknown>) {
+    return api<T>(path(this.code), { ...jsonPost(data, this.headers()), signal: this.abort.signal });
   }
 
   private report(error: unknown) {
@@ -392,6 +403,16 @@ export class RoomConnection {
     if (peer.channel && peer.channel !== channel) peer.channel.close();
     channel.binaryType = "arraybuffer";
     peer.channel = channel;
+    if (this.role === "guest" && peer.id === this.hostId) {
+      channel.addEventListener("message", ({ data }: MessageEvent) => {
+        if (peer.channel !== channel || typeof data !== "string" || !data.startsWith('{"type":"capture-control",')) return;
+        try {
+          this.callbacks.onControl?.(JSON.parse(data).data, peer.id);
+        } catch (error) {
+          this.report(error);
+        }
+      }, { signal: this.abort.signal });
+    }
     channel.addEventListener("close", () => {
       if (peer.channel !== channel) return;
       peer.channel = undefined;

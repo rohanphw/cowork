@@ -259,15 +259,20 @@ function iceServers(): RTCIceServer[] {
   return servers;
 }
 
+function displayName(input: unknown) {
+  const name = typeof input === "string" ? input.trim().replace(/\s+/g, " ") : "";
+  if (!name || name.length > 40 || /[\u0000-\u001F\u007F]/.test(name)) {
+    throw new RouteError(400, "Enter a display name between 1 and 40 characters.");
+  }
+  return name;
+}
+
 export async function enterRoom(request: Request) {
   const now = Date.now();
   cleanup(now);
   limitRoomEntry(request, now);
   const data = await readObject(request);
-  const name = typeof data.name === "string" ? data.name.trim().replace(/\s+/g, " ") : "";
-  if (!name || name.length > 40 || /[\u0000-\u001F\u007F]/.test(name)) {
-    throw new RouteError(400, "Enter a display name between 1 and 40 characters.");
-  }
+  const name = displayName(data.name);
 
   if (data.action === "create") {
     if (state.rooms.size >= MAX_ROOMS) throw new RouteError(503, "Cowork is at capacity. Try again shortly.");
@@ -344,6 +349,10 @@ export async function actInRoom(request: Request, code: string) {
   member.lastSeenAt = now;
 
   switch (data.action) {
+    case "rename": {
+      member.name = displayName(data.name);
+      return respond(snapshot(room, member, now));
+    }
     case "leave": {
       if (member.role === "host") state.rooms.delete(room.code);
       else room.members.delete(member.id);

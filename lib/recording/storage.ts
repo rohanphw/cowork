@@ -164,7 +164,7 @@ export async function finishTrack(trackId: string, chunkCount: number, durationM
   const store = tx.objectStore("tracks");
   const track: RecordingTrack | undefined = await getResult(store.get(trackId));
   if (!track || track.chunkCount !== chunkCount) throw new Error("This track is missing recording chunks.");
-  const updated: RecordingTrack = { ...track, durationMs: Math.max(track.durationMs, durationMs), complete: true };
+  const updated: RecordingTrack = { ...track, durationMs, complete: true };
   store.put(updated);
   await done;
   notify(track.projectId);

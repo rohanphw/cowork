@@ -33,23 +33,24 @@ export default function Studio({ initialMode, initialCode }: { initialMode: Stud
     return () => { live = false; };
   }, [mode, editorProject, model.roomState]);
 
-  const editorTracks = useMemo<EditorTrack[]>(() => tracks.filter((track) => track.chunkCount > 0
-    && (track.complete || (editorProject && !editorProject.closed))).map((track) => ({
+  const editorTracks = useMemo<EditorTrack[]>(() => (tracks ?? []).filter((track) => track.chunkCount > 0 && (!track.complete || track.durationMs > 0)
+    && (track.complete || (editorProject && !editorProject.closed))
+    && (!editorProject?.closed || track.offsetMs < editorProject.durationMs)).map((track) => ({
     id: track.id,
     kind: track.kind,
     participantId: track.peerId,
     label: track.label,
     startMs: track.offsetMs,
-    durationMs: track.durationMs,
+    durationMs: editorProject?.closed ? Math.min(track.durationMs, editorProject.durationMs - track.offsetMs) : track.durationMs,
     mimeType: track.mimeType,
     load: () => loadTrack(track.id),
   })), [tracks, editorProject]);
 
-  const cuts = useMemo<EditorCut[] | undefined>(() => editorProject?.cuts?.map(({ timeMs, layout, focusPeerId }) => {
+  const cuts = useMemo<EditorCut[] | undefined>(() => editorProject?.cuts?.map(({ timeMs, layout, focusPeerId, hideNames }) => {
     const focusTrack = editorTracks.find((track) => track.participantId === focusPeerId && track.kind === "camera" && track.startMs <= timeMs
       && timeMs <= track.startMs + (track.durationMs ?? 0))
       ?? editorTracks.find((track) => track.participantId === focusPeerId && track.kind === "camera");
-    return { timeMs, layout, focusTrackId: focusTrack?.id, focusParticipantId: focusPeerId };
+    return { timeMs, layout, focusTrackId: focusTrack?.id, focusParticipantId: focusPeerId, hideNames };
   }), [editorProject, editorTracks]);
 
   function removeProject(project: LocalProject) {
@@ -62,6 +63,7 @@ export default function Studio({ initialMode, initialCode }: { initialMode: Stud
   }
 
   if (editorProject) {
+    const currentTake = model.lastProject?.id === editorProject.id;
     return <Editor key={editorProject.id}
       project={{ id: editorProject.id, title: editorProject.title, durationMs: editorProject.durationMs, tracks: editorTracks, cuts }}
       onBack={() => { setEditorProject(null); if (!model.room) setMode("projects"); }}
@@ -70,7 +72,8 @@ export default function Studio({ initialMode, initialCode }: { initialMode: Stud
         setEditorProject(renamed);
         void saveProject(renamed).catch((cause: Error) => model.setError(cause.message));
       }}
-      pendingTracks={model.lastProject?.id === editorProject.id ? model.pending : 0}
+      pendingTracks={currentTake ? model.pending : 0} guestCount={currentTake ? model.guestCount : 0}
+      interrupted={currentTake ? model.interrupted : 0} loadingTracks={tracks === undefined}
     />;
   }
   if (model.roomState === "ready") return <RoomView model={model} onOpenEditor={() => {

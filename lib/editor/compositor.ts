@@ -155,7 +155,7 @@ export function drawComposite(
     const rect = placement
       ? { x: placement.x * width, y: placement.y * height, width: placement.width * width, height: placement.height * height }
       : preset;
-    drawTile(ctx, source, rect, backdrop, edit.transforms?.[key] ?? defaultTransform, sceneZoom, label);
+    drawTile(ctx, source, rect, backdrop, edit.transforms?.[key] ?? defaultTransform, sceneZoom, label && !cut.hideNames);
     if (collectTiles) tiles.push({ id: source.track.id, key, label: source.track.label, placement: placement ?? {
       x: rect.x / width, y: rect.y / height, width: rect.width / width, height: rect.height / height,
     } });

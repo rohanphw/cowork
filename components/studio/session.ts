@@ -5,18 +5,22 @@ const sessionKey = "cowork.room";
 
 export type Layout = "auto" | "focus" | "grid" | "pip";
 export type StudioMode = "host" | "join" | "projects" | "solo";
-export type StudioCut = { timeMs: number; layout: Layout; focusPeerId?: string };
+export type StudioStage = { layout: Layout; focusPeerId?: string; hideNames?: boolean };
+export type StudioCut = StudioStage & { timeMs: number };
+export type CaptureTiming = { at: number; elapsedMs: number; paused: boolean };
 
 export type LocalProject = RecordingProject & {
   owner?: "host" | "guest";
   cuts?: StudioCut[];
   guestIds?: string[];
+  capture?: CaptureTiming;
 };
 
 export type RoomCommand =
-  | { type: "start"; id: string; startedAt: number; title: string }
-  | { type: "stop"; id: string; durationMs: number }
-  | { type: "layout"; layout: Layout; focusPeerId?: string };
+  | { type: "start"; id: string; startedAt: number; title: string; capture?: CaptureTiming }
+  | { type: "capture"; id: string; capture: CaptureTiming }
+  | { type: "stop"; id: string; durationMs: number; at?: number }
+  | ({ type: "layout" } & StudioStage);
 
 type Session = { credentials: RoomCredentials; projectId?: string };
 
@@ -65,18 +69,33 @@ export function removeGuestSession(code: string) {
   try { localStorage.removeItem(savedRoomKey(code)); } catch {}
 }
 
+function readCaptureTiming(value: unknown): CaptureTiming | undefined {
+  if (!value || typeof value !== "object") return;
+  const { at, elapsedMs, paused } = value as Record<string, unknown>;
+  if (typeof at === "number" && Number.isFinite(at) && typeof elapsedMs === "number"
+    && Number.isFinite(elapsedMs) && elapsedMs >= 0 && typeof paused === "boolean") {
+    return { at, elapsedMs, paused };
+  }
+}
+
 export function readCommand(data: unknown): RoomCommand | null {
   if (!data || typeof data !== "object") return null;
   const command = data as Record<string, unknown>;
   if (command.type === "layout" && (command.layout === "auto" || command.layout === "focus" || command.layout === "grid" || command.layout === "pip")) {
-    return { type: "layout", layout: command.layout, focusPeerId: typeof command.focusPeerId === "string" ? command.focusPeerId : undefined };
+    return {
+      type: "layout", layout: command.layout, focusPeerId: typeof command.focusPeerId === "string" ? command.focusPeerId : undefined,
+      hideNames: command.hideNames === true,
+    };
   }
   if (typeof command.id !== "string" || !/^[a-f0-9-]{36}$/i.test(command.id)) return null;
+  const capture = readCaptureTiming(command.capture);
   if (command.type === "start" && typeof command.startedAt === "number" && Number.isFinite(command.startedAt) && typeof command.title === "string") {
-    return { type: "start", id: command.id, startedAt: command.startedAt, title: command.title };
+    return { type: "start", id: command.id, startedAt: command.startedAt, title: command.title, capture };
   }
+  if (command.type === "capture" && capture) return { type: "capture", id: command.id, capture };
   if (command.type === "stop" && typeof command.durationMs === "number" && Number.isFinite(command.durationMs) && command.durationMs >= 0) {
-    return { type: "stop", id: command.id, durationMs: command.durationMs };
+    const at = typeof command.at === "number" && Number.isFinite(command.at) ? command.at : undefined;
+    return { type: "stop", id: command.id, durationMs: command.durationMs, at };
   }
   return null;
 }

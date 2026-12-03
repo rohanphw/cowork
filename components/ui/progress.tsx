@@ -10,7 +10,7 @@ export function Progress({ className, value, max = 100, ...props }: ComponentPro
     <ProgressPrimitive.Indicator
       data-slot="progress-indicator"
       className={styles.progressIndicator}
-      style={{ transform: `translateX(-${100 - (value ?? 0) / max * 100}%)` }}
+      style={value == null ? undefined : { transform: `translateX(-${100 - value / max * 100}%)` }}
     />
   </ProgressPrimitive.Root>;
 }

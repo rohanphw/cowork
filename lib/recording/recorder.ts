@@ -6,13 +6,15 @@ interface RecorderOptions {
   peerId: string;
   label: string;
   clockOffsetMs?: number;
+  startedAt?: number;
+  offsetMs?: number;
   onTrack?: (track: RecordingTrack) => void;
   onError?: (error: Error) => void;
 }
 
 interface SourceRecorder {
   source: MediaStreamTrack;
-  stop: () => void;
+  stop: (cutoffMs?: number) => void;
 }
 
 const mimeTypes = {
@@ -30,8 +32,8 @@ function encodingRate(kind: TrackKind, source: MediaStreamTrack) {
 }
 
 export function createRecorder(options: RecorderOptions) {
-  const { project, peerId, label, clockOffsetMs = 0, onTrack, onError } = options;
-  const projectClock = performance.now() - (Date.now() + clockOffsetMs - project.startedAt);
+  const { project, peerId, label, clockOffsetMs = 0, startedAt = project.startedAt, offsetMs = 0, onTrack, onError } = options;
+  const projectClock = performance.now() - (Date.now() + clockOffsetMs - startedAt + offsetMs);
   const sources = new Map<TrackKind, SourceRecorder>();
   const pending = new Set<Promise<void>>();
   let stopped = false;
@@ -57,6 +59,7 @@ export function createRecorder(options: RecorderOptions) {
 
     const start = performance.now();
     let stopAt: number | undefined;
+    let endMs = Infinity;
     let failed = false;
     let chunkCount = 0;
     let persisted: Promise<unknown> | undefined;
@@ -70,9 +73,14 @@ export function createRecorder(options: RecorderOptions) {
       offsetMs: Math.max(0, Math.round(start - projectClock)),
     };
 
-    function stopSource() {
+    function onEnded() {
+      stopSource();
+    }
+
+    function stopSource(cutoffMs = Infinity) {
+      endMs = Math.min(endMs, cutoffMs - identity.offsetMs);
       stopAt ??= performance.now();
-      source?.removeEventListener("ended", stopSource);
+      source?.removeEventListener("ended", onEnded);
       if (recorder.state !== "inactive") recorder.stop();
       if (sources.get(kind)?.source === source) sources.delete(kind);
     }
@@ -85,12 +93,12 @@ export function createRecorder(options: RecorderOptions) {
     }
 
     function elapsed() {
-      return Math.max(1, Math.round((stopAt ?? performance.now()) - start));
+      return Math.max(0, Math.min(endMs, Math.round((stopAt ?? performance.now()) - start)));
     }
 
     const done = new Promise<void>((resolve) => {
       recorder.onstop = async () => {
-        source.removeEventListener("ended", stopSource);
+        source.removeEventListener("ended", onEnded);
         try {
           await persisted;
           if (!failed && chunkCount > 0) {
@@ -106,9 +114,9 @@ export function createRecorder(options: RecorderOptions) {
     });
 
     recorder.ondataavailable = ({ data }) => {
-      if (!data.size || failed) return;
-      const index = chunkCount++;
       const durationMs = elapsed();
+      if (!data.size || failed || (stopAt !== undefined && durationMs === 0)) return;
+      const index = chunkCount++;
       persisted = (persisted ?? openTrack({ ...identity, mimeType: data.type || identity.mimeType }))
         .then(() => writeChunk(identity.id, index, data, durationMs))
         .then((track) => onTrack?.(track));
@@ -122,15 +130,15 @@ export function createRecorder(options: RecorderOptions) {
       fail(error);
       return;
     }
-    source.addEventListener("ended", stopSource, { once: true });
+    source.addEventListener("ended", onEnded, { once: true });
     sources.set(kind, { source, stop: stopSource });
     pending.add(done);
     void done.then(() => pending.delete(done));
   }
 
-  async function stop(): Promise<void> {
+  async function stop(cutoffMs?: number): Promise<void> {
     stopped = true;
-    for (const source of sources.values()) source.stop();
+    for (const source of sources.values()) source.stop(cutoffMs);
     await Promise.all(pending);
   }
 

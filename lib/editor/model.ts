@@ -40,6 +40,7 @@ export type EditorCut = {
   layout: EditorLayout;
   focusTrackId?: string;
   focusParticipantId?: string;
+  hideNames?: boolean;
   zoom?: number;
   bubblePosition?: BubblePosition;
   placements?: Record<string, FramePlacement>;

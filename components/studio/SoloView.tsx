@@ -1,19 +1,19 @@
 "use client";
 
-import { FolderOpen, MonitorUp, Square, Video, X } from "lucide-react";
+import { FolderOpen, MonitorUp, Video, X } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
+import { ActiveRecordingButtons, DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
 import type { StudioModel } from "./useStudio";
 
 export function SoloView({ model, onExit }: { model: StudioModel; onExit: () => void }) {
   const [title, setTitle] = useState("Untitled recording");
   const { local, takeState } = model;
   const { camera, microphone, screen } = local.sources;
-  const recording = takeState === "recording";
+  const recording = takeState === "recording" || takeState === "paused";
   const arming = takeState === "arming";
   const finishing = takeState === "finishing";
   const taking = recording || arming || finishing;
@@ -23,7 +23,7 @@ export function SoloView({ model, onExit }: { model: StudioModel; onExit: () => 
       <header className="studio-header room-header solo-header">
         <Brand linked={false} />
         <h1>Solo recording</h1>
-        <RecordingClock started={model.startedLocal} state={takeState} />
+        <RecordingClock clock={model.clock} state={takeState} />
         <Button variant="secondary" size="sm" className="leave-button" disabled={taking} onClick={onExit} aria-label="My projects"><FolderOpen size={15} /><span>My projects</span></Button>
       </header>
 
@@ -46,7 +46,7 @@ export function SoloView({ model, onExit }: { model: StudioModel; onExit: () => 
         <div className="studio-controls">
           <DeviceControls local={local} qualityLocked={taking} />
           {recording ? (
-            <Button className="button-stop" onClick={() => void model.stop()}><Square size={13} fill="currentColor" /> Stop recording</Button>
+            <div className="record-actions"><ActiveRecordingButtons model={model} /></div>
           ) : (
             <Button className="record-button" disabled={taking || Boolean(local.busy) || !(camera || microphone || screen)} onClick={() => void model.start(title, "You")}>
               <span className="record-glyph" />{arming ? "Starting…" : finishing ? "Saving…" : "Record"}

@@ -2,8 +2,8 @@
 
 import { useState, type MouseEvent } from "react";
 import {
-  ArrowRight, Check, Clapperboard, Copy, LayoutGrid, LockKeyhole, LogOut, Maximize, Mic, MicOff,
-  Monitor, MonitorUp, PictureInPicture2, Square, X,
+  ArrowRight, Check, Clapperboard, Copy, EyeOff, LayoutGrid, LockKeyhole, LogOut, Maximize, Mic, MicOff,
+  Monitor, MonitorUp, PictureInPicture2, UserRound, X,
 } from "lucide-react";
 import { Brand } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import type { RoomParticipant } from "@/lib/room/protocol";
 import { initials, type Layout } from "./session";
 import type { StudioModel } from "./useStudio";
 import type { Sources } from "./useLocalSources";
-import { DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
+import { ActiveRecordingButtons, DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
 
 const layouts = [
   { value: "auto", label: "Auto", icon: Monitor },
@@ -24,13 +24,13 @@ const layouts = [
   { value: "pip", label: "Picture-in-picture", icon: PictureInPicture2 },
 ] satisfies { value: Layout; label: string; icon: typeof Monitor }[];
 
-function ParticipantTile({ participant, sources, self }: {
-  participant: RoomParticipant; sources?: Sources; self: boolean;
+function ParticipantTile({ participant, sources, self, hideNames }: {
+  participant: RoomParticipant; sources?: Sources; self: boolean; hideNames?: boolean;
 }) {
   return (
     <div className={`participant-tile${self ? " participant-self" : ""}`}>
-      {sources?.camera ? <MediaTrack track={sources.camera} /> : <div className="participant-placeholder"><span>{initials(participant.name)}</span></div>}
-      <div className="participant-caption"><span>{participant.name}{self ? " (you)" : ""}</span>{sources?.microphone ? <Mic size={13} /> : <MicOff size={13} />}</div>
+      {sources?.camera ? <MediaTrack track={sources.camera} /> : <div className="participant-placeholder"><span>{hideNames ? <UserRound size="45%" aria-hidden="true" /> : initials(participant.name)}</span></div>}
+      <div className="participant-caption">{!hideNames && <span>{participant.name}{self ? " (you)" : ""}</span>}{sources?.microphone ? <Mic size={13} /> : <MicOff size={13} />}</div>
     </div>
   );
 }
@@ -42,6 +42,8 @@ export default function RoomView({ model, onOpenEditor }: {
   const { room, snapshot, remoteSources, local, takeState, transfer, stage } = model;
   const [title, setTitle] = useState("Untitled recording");
   const [copied, setCopied] = useState<"code" | "invite" | "">("");
+  const [name, setName] = useState<string | null>(null);
+  const [savingName, setSavingName] = useState(false);
 
   if (!room || !snapshot) return <main className="studio-load" aria-busy="true"><Brand /><p>Connecting to room</p></main>;
 
@@ -60,7 +62,7 @@ export default function RoomView({ model, onOpenEditor }: {
   const stageFormat = showScreen ? stage.layout === "pip" ? "pip" : "screen" : stage.layout === "focus" ? "focus" : "grid";
   const hasSources = approved.some((participant) => Object.values(sourcesFor(participant) ?? {}).some(Boolean));
   const locked = takeState === "arming" || takeState === "finishing";
-  const isRecording = takeState === "recording";
+  const isRecording = takeState === "recording" || takeState === "paused";
   const hasTransfer = takeState === "finished" && (host ? model.pending > 0 : model.guestStatus !== "saved");
 
   async function copy(kind: "code" | "invite") {
@@ -101,7 +103,7 @@ export default function RoomView({ model, onOpenEditor }: {
           <div className="room-session-title">
             {host ? <Input unstyled aria-label="Recording title" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} readOnly={locked || isRecording} /> : <span>Room {room.code}</span>}
           </div>
-          <RecordingClock started={model.startedLocal} state={takeState} />
+          <RecordingClock clock={model.clock} state={takeState} />
           <AlertDialogTrigger asChild>
             <Button variant="secondary" size="sm" className="leave-button" onClick={requestLeave} title="Leave room" aria-label="Leave"><LogOut size={15} /><span>Leave</span></Button>
           </AlertDialogTrigger>
@@ -109,10 +111,10 @@ export default function RoomView({ model, onOpenEditor }: {
         <div className="room-workspace">
           <section className="room-main" aria-label="Live studio">
             <div className={`room-stage stage-${stageFormat}`} data-participants={approved.length}>
-              {showScreen && <div className="room-shared"><MediaTrack track={sharingTrack} /><div className="participant-caption"><MonitorUp size={14} /> {sharing.name}’s screen</div></div>}
+              {showScreen && <div className="room-shared"><MediaTrack track={sharingTrack} /><div className="participant-caption"><MonitorUp size={14} /> {stage.hideNames ? "Shared screen" : `${sharing.name}’s screen`}</div></div>}
               <div className="stage-people">
                 {(stageFormat === "focus" || stageFormat === "pip" ? (spotlight ? [spotlight] : []) : approved).map((participant) => (
-                  <ParticipantTile key={participant.id} participant={participant} sources={sourcesFor(participant)} self={participant.id === ownId} />
+                  <ParticipantTile key={participant.id} participant={participant} sources={sourcesFor(participant)} self={participant.id === ownId} hideNames={stage.hideNames} />
                 ))}
               </div>
             </div>
@@ -121,8 +123,8 @@ export default function RoomView({ model, onOpenEditor }: {
               {host && (
                 <div className="record-actions">
                   {takeState === "finished" && model.lastProject && <Button variant="secondary" onClick={onOpenEditor}>Open editor <ArrowRight size={16} /></Button>}
-                  {isRecording ? <Button className="button-stop" onClick={() => void model.stop()}><Square size={13} fill="currentColor" /> Stop recording</Button>
-                    : <Button className="record-button" disabled={locked || Boolean(local.busy) || !hasSources || hasTransfer} title={!hasSources ? "Enable a camera, mic, or screen to start" : hasTransfer ? "Waiting for guest recordings" : undefined} onClick={() => void model.start(title, self.name)}><span className="record-glyph" />{takeState === "arming" ? "Starting…" : takeState === "finishing" ? "Saving…" : "Record"}</Button>}
+                  {isRecording ? <ActiveRecordingButtons model={model} />
+                    : <Button className="record-button" disabled={locked || savingName || Boolean(local.busy) || !hasSources || hasTransfer} title={!hasSources ? "Enable a camera, mic, or screen to start" : hasTransfer ? "Waiting for guest recordings" : undefined} onClick={() => void model.start(title, self.name)}><span className="record-glyph" />{takeState === "arming" ? "Starting…" : takeState === "finishing" ? "Saving…" : "Record"}</Button>}
                 </div>
               )}
             </div>
@@ -157,6 +159,18 @@ export default function RoomView({ model, onOpenEditor }: {
                   </li>
                 ))}
               </ul>
+              {!locked && !isRecording && <form className="room-name-form" onSubmit={async (event) => {
+                event.preventDefault();
+                if (!name?.trim() || savingName) return;
+                setSavingName(true);
+                if (await model.rename(name)) setName(null);
+                setSavingName(false);
+              }}>
+                <Label htmlFor="room-display-name">Your display name</Label>
+                <Input id="room-display-name" value={name ?? self.name} onChange={(event) => setName(event.target.value)}
+                  maxLength={40} autoComplete="nickname" disabled={savingName} required />
+                <Button variant="outline" size="sm" type="submit" disabled={savingName || !name?.trim() || name.trim() === self.name}>Save</Button>
+              </form>}
             </section>
             {host && requests.length > 0 && (
               <section className="side-section requests-section">
@@ -172,6 +186,8 @@ export default function RoomView({ model, onOpenEditor }: {
                 <div className="layout-options">
                   {layouts.map(({ value, label, icon: Icon }) => <Button variant="bare" type="button" key={value} aria-pressed={stage.layout === value} onClick={() => model.chooseLayout(value, stage.focusPeerId)}><Icon size={18} /><span>{label}</span></Button>)}
                 </div>
+                <Button variant="outline" size="sm" className="room-hide-names" aria-pressed={Boolean(stage.hideNames)}
+                  onClick={() => model.chooseLayout(stage.layout, stage.focusPeerId, !stage.hideNames)}><EyeOff size={15} /> Hide names</Button>
                 {(stage.layout === "focus" || stage.layout === "pip") && (
                   <div className="spotlight-select">
                     <Label htmlFor="featured-camera">Featured camera</Label>

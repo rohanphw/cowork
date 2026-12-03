@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, MonitorUp, Video, VideoOff } from "lucide-react";
+import { Mic, MicOff, MonitorUp, Pause, Play, Square, Video, VideoOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -31,14 +31,30 @@ export function MediaTrack({ track, audio = false }: { track: MediaStreamTrack; 
   )}</>;
 }
 
-export function RecordingClock({ started, state }: { started: number; state: StudioModel["takeState"] }) {
+export function RecordingClock({ clock, state }: Pick<StudioModel, "clock"> & { state: StudioModel["takeState"] }) {
   const [now, setNow] = useState(0);
   useEffect(() => {
     if (state !== "recording") return;
     const interval = setInterval(() => setNow(Date.now()), 175);
     return () => clearInterval(interval);
   }, [state]);
-  return <div className={`room-clock clock-${state}`}><span />{state === "recording" ? "REC" : state === "arming" ? "STARTING" : state === "finishing" ? "SAVING" : "STANDBY"}<time>{state === "recording" ? formatTime(now - started) : "00:00:00"}</time></div>;
+  const elapsedMs = state === "recording" ? clock.elapsedMs + Math.max(0, now - clock.at) : clock.elapsedMs;
+  const label = { recording: "REC", paused: "PAUSED", arming: "STARTING", finishing: "SAVING", idle: "STANDBY", finished: "STANDBY" }[state];
+  return <div className={`room-clock clock-${state}`}><span />{label}<time>{state === "idle" || state === "finished" ? "00:00:00" : formatTime(elapsedMs)}</time></div>;
+}
+
+export function ActiveRecordingButtons({ model }: { model: StudioModel }) {
+  const paused = model.takeState === "paused";
+  const { pendingAction } = model;
+  return <>
+    <Button variant="secondary" size="sm" disabled={Boolean(pendingAction)} onClick={model.togglePause}>
+      {paused ? <Play size={14} /> : <Pause size={14} />}
+      {pendingAction === "pause" ? "Pausing…" : pendingAction === "resume" ? "Resuming…" : paused ? "Resume" : "Pause"}
+    </Button>
+    <Button size="sm" className="button-stop" disabled={Boolean(pendingAction)} onClick={() => void model.stop()}>
+      <Square size={13} fill="currentColor" /> {pendingAction === "stop" ? "Stopping…" : "Stop recording"}
+    </Button>
+  </>;
 }
 
 export function DeviceControls({ local, screenOccupied = false, qualityLocked = false }: {

@@ -100,6 +100,8 @@
 
 .progress { position: relative; height: 6px; width: 100%; overflow: hidden; border-radius: 99px; background: var(--line); }
 .progressIndicator { height: 100%; width: 100%; border-radius: inherit; background: var(--accent); transition: transform .2s ease; }
+.progressIndicator[data-state="indeterminate"] { width: 35%; animation: progressSweep 1.25s ease-in-out infinite alternate; }
+@keyframes progressSweep { from { transform: translateX(-30%); } to { transform: translateX(210%); } }
 .popoverContent { z-index: 40; width: min(300px, calc(100vw - 24px)); padding: 14px; }
 .dialogOverlay { position: fixed; inset: 0; z-index: 45; background: #000a; }
 .dialogContent {
@@ -113,4 +115,5 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .progressIndicator { transition: none; }
+  .progressIndicator[data-state="indeterminate"] { animation: none; transform: translateX(95%); }
 }

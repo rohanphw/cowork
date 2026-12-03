@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   ArrowDownToLine, ArrowLeft, AudioLines, Camera, Check, ChevronDown, Circle, Clapperboard, Focus,
-  Grid2X2, ImageIcon, LoaderCircle, Mic, Monitor, Move, Pause, Play, Plus, RotateCcw, Scissors, SkipBack, SkipForward,
+  Grid2X2, ImageIcon, Mic, Monitor, Move, Pause, Play, Plus, RotateCcw, Scissors, SkipBack, SkipForward,
   Square, SquareStack, Trash2, Volume2, VolumeX,
 } from "lucide-react";
 import {
@@ -33,6 +33,9 @@ type Props = {
   onBack: () => void;
   onTitleChange?: (title: string) => void;
   pendingTracks?: number;
+  guestCount?: number;
+  interrupted?: number;
+  loadingTracks?: boolean;
 };
 
 const layouts = [
@@ -88,7 +91,7 @@ function sourceTones(tracks: EditorTrack[]) {
   return tones;
 }
 
-export default function CoworkEditor({ project, onBack, onTitleChange, pendingTracks = 0 }: Props) {
+export default function CoworkEditor({ project, onBack, onTitleChange, pendingTracks = 0, guestCount = 0, interrupted = 0, loadingTracks = false }: Props) {
   const duration = timelineDuration(project);
   const [edit, setEdit] = useState(() => readEdit(project));
   const [title, setTitle] = useState(project.title);
@@ -112,6 +115,7 @@ export default function CoworkEditor({ project, onBack, onTitleChange, pendingTr
   const previewSize = exportSize("720p", aspect);
   const previewEdit = useMemo(() => placementDraft ? setTilePlacement(edit, placementDraft.cutTime, placementDraft.key, placementDraft.placement) : edit, [edit, placementDraft]);
   const { canvas, timeMs, playing, move, play, pause, ready, failed, tiles } = usePreview(project.tracks, previewEdit, safeEnd, duration, backdropImage.image?.bitmap, aspect, editingPlacement);
+  const preparingSources = loadingTracks || ready + failed < project.tracks.length;
   const cut = currentCut(edit.cuts, timeMs);
   const activePlacement = tiles.find(({ key }) => key === selectedPlacement)?.key ?? tiles.at(-1)?.key;
   const visualTracks = project.tracks.filter((track) => !isAudio(track.kind));
@@ -350,6 +354,20 @@ export default function CoworkEditor({ project, onBack, onTitleChange, pendingTr
         </div>
       </header>
 
+      {(pendingTracks > 0 || preparingSources) && (
+        <div className={styles.sourceProgress}>
+          <div role="status">
+            <strong>{pendingTracks > 0 ? "Receiving guest footage" : "Preparing local tracks"}</strong>
+            <span>{pendingTracks > 0
+              ? `${guestCount - pendingTracks} of ${guestCount} guest uploads received${interrupted ? ` · ${interrupted} interrupted` : ""}`
+              : loadingTracks ? "Reading your recording" : `${ready + failed} of ${project.tracks.length} tracks checked`}</span>
+          </div>
+          <Progress aria-label={pendingTracks > 0 ? "Guest upload progress" : "Local track loading progress"}
+            value={pendingTracks > 0 ? guestCount - pendingTracks : loadingTracks ? null : ready + failed}
+            max={pendingTracks > 0 ? guestCount : Math.max(1, project.tracks.length)} />
+        </div>
+      )}
+
       <div className={styles.workspace}>
         <div className={styles.monitor}>
           <div className={styles.monitorSurface}>
@@ -359,8 +377,8 @@ export default function CoworkEditor({ project, onBack, onTitleChange, pendingTr
                 onDraft={(draft) => setPlacementDraft(draft && { ...draft, cutTime: cut.timeMs })}
                 onCommit={({ key, placement }) => commitPlacement(key, placement)} />}
               {!ready && <div className={styles.emptyPreview}>
-                {failed ? <Circle size={27} /> : pendingTracks || project.tracks.length ? <LoaderCircle className={styles.spin} size={27} /> : <Clapperboard size={27} />}
-                <strong>{failed ? "Sources couldn’t open" : pendingTracks || project.tracks.length ? "Preparing your tracks" : "No tracks yet"}</strong>
+                {failed ? <Circle size={27} /> : pendingTracks || preparingSources ? null : <Clapperboard size={27} />}
+                <strong>{failed ? "Sources couldn’t open" : pendingTracks || preparingSources ? "Preparing your tracks" : "No tracks yet"}</strong>
                 <span>{failed ? "Try opening this project in desktop Chrome or Edge." : pendingTracks ? "Incoming tracks will appear here as they arrive." : project.tracks.length ? "Reading the recording from this browser." : "A recorded source will appear here."}</span>
               </div>}
             </div>
@@ -490,7 +508,7 @@ export default function CoworkEditor({ project, onBack, onTitleChange, pendingTr
         </div>
       </div>
       <footer className={styles.footer}>
-        <span>{pendingTracks > 0 ? <><LoaderCircle size={13} className={styles.spin} /> {pendingTracks} incoming {pendingTracks === 1 ? "track" : "tracks"}</> : <><Check size={14} /> {ready} local {ready === 1 ? "source" : "sources"}</>}</span>
+        <span><Check size={14} /> {ready} local {ready === 1 ? "source" : "sources"}</span>
         {failed > 0 && <span role="status">{failed} {failed === 1 ? "source couldn’t" : "sources couldn’t"} open</span>}
         {notice && <span role="status" data-notice={notice.type}>{notice.text}</span>}
         <span className={styles.footerDetail}><kbd>Space</kbd> Play / pause <kbd>←</kbd><kbd>→</kbd> Seek</span>

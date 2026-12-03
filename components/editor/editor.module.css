@@ -88,6 +88,9 @@
 .exportProgress { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); }
 .exportProgress button { border: 0; color: var(--ink); text-decoration: underline; background: transparent; padding: 4px; }
 
+.sourceProgress { display: grid; gap: 7px; padding: 11px clamp(11px, 2vw, 24px); border-bottom: 1px solid var(--line); background: var(--surface); }
+.sourceProgress > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.sourceProgress span { color: var(--muted); font-size: 12px; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 27%); min-height: 485px; }
 .monitor { min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; padding: 9px 21px 4px; }
 .transport, .timelineBar { display: flex; justify-content: space-between; align-items: center; }
@@ -104,6 +107,15 @@
 }
 .canvasFrame canvas { display: block; width: 100%; height: 100%; }
 .placementOverlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.placementOverlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(90deg, #fff4 1px, #0005 1px 2px, transparent 2px),
+    linear-gradient(#fff4 1px, #0005 1px 2px, transparent 2px);
+  background-size: 12.5% 12.5%;
+}
 .placementTile { position: absolute; pointer-events: none; color: var(--track-tone, var(--accent)); }
 .placementMove {
   position: absolute;
@@ -381,8 +393,6 @@
 .footer kbd { font: inherit; font-size: 10px; color: #cac9c7; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
 .footer [data-notice="success"] { color: var(--ready); }
 .footer [data-notice="error"] { color: var(--error); }
-.spin { animation: spin 1.25s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 960px) {
   .workspace { grid-template-columns: minmax(0, 1fr) 256px; }
@@ -420,5 +430,4 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .editor *, .editor *::before, .editor *::after { transition: none; }
-  .spin { animation-duration: 2.75s; }
 }

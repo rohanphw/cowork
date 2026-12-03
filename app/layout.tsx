@@ -5,6 +5,7 @@ import "@fontsource-variable/dm-sans";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://cowork.video"),
   title: { default: "Cowork — Record together", template: "%s · Cowork" },
   description: "A private, browser-based studio to record with friends and edit every track on your device.",
   applicationName: "Cowork",
