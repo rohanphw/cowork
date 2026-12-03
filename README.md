@@ -42,7 +42,9 @@ Projects reopen from **My projects** on the same browser profile. Cowork request
 
 ## Hosting and data
 
-Run one long-lived Next.js Node instance behind HTTPS. Route Handlers keep room membership, admission, and signaling in process memory. Rooms expire after four hours and active invites expire when the process restarts. Function instances with separate memory require a different room-state design.
+For Vercel production, connect Upstash Redis in the same region as the functions and set a stable server-only `COWORK_ROOM_STORE_KEY`. The variables are listed in [.env.example](.env.example). All instances share encrypted room membership, admission, and signaling. Redis expires each room four hours after creation, and leaving as host deletes it immediately. Rotating the encryption key invalidates active invites.
+
+Local development can run without Redis. A single long-lived Next.js Node instance behind HTTPS can also keep rooms in process memory, where a restart expires active invites.
 
 WebRTC carries the live call and sends recorded chunks to the host. Each browser saves source chunks locally in IndexedDB. A guest receives delivery confirmation after the host commits every chunk. The Next.js server handles room messages only. Hosting and relay logs should be configured for no user-data retention, and the reverse proxy should set a trusted client address for join throttling.
 

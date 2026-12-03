@@ -10,6 +10,7 @@ import {
   type RoomSnapshot,
   type RoomSource,
 } from "./protocol";
+import { RoomStoreUnavailable, sharedRoomStore, type RoomMember as Member, type StoredRoom as Room } from "./shared-store";
 
 const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const MAX_ROOMS = 200;
@@ -20,24 +21,11 @@ const MAX_EVENT_BYTES = 256 * 1024;
 const ROOM_LIFETIME = 4 * 60 * 60 * 1000;
 const PENDING_LIFETIME = 5 * 60 * 1000;
 const GUEST_GRACE = 20 * 60 * 1000;
+const HEARTBEAT_INTERVAL = 15_000;
 const JOIN_WINDOW = 60 * 1000;
 const MAX_JOIN_ATTEMPTS = 24;
 const MAX_RATE_ENTRIES = 2000;
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
-
-type Member = RoomParticipant & {
-  token: string;
-  lastSeenAt: number;
-  events: RoomEvent[];
-  nextEventId: number;
-};
-
-type Room = {
-  code: string;
-  hostId: string;
-  expiresAt: number;
-  members: Map<string, Member>;
-};
 
 type RoomState = {
   rooms: Map<string, Room>;
@@ -77,6 +65,9 @@ export async function roomRoute(handle: () => Response | Promise<Response>) {
   } catch (error) {
     if (error instanceof RouteError) {
       return respond({ error: error.message }, error.status);
+    }
+    if (error instanceof RoomStoreUnavailable) {
+      return respond({ error: "Room signaling is temporarily unavailable. Try again shortly." }, 503);
     }
     return respond({ error: "Something went wrong with the room. Try again." }, 500);
   }
@@ -134,9 +125,14 @@ function pruneGuests(room: Room, now: number) {
   }
 }
 
-function limitRoomEntry(request: Request, now: number) {
+async function limitRoomEntry(request: Request, now: number) {
   // A reverse proxy should overwrite x-forwarded-for or append the actual client.
   const address = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ?? "local";
+  const shared = sharedRoomStore();
+  if (shared) {
+    if (await shared.allowEntry(address, now, MAX_JOIN_ATTEMPTS, MAX_RATE_ENTRIES, JOIN_WINDOW)) return;
+    throw new RouteError(429, "Too many room requests. Try again in a minute.");
+  }
   const key = createHmac("sha256", state.rateKey).update(address).digest("hex");
   const current = state.joinLimits.get(key);
   if (!current || current.expiresAt <= now) {
@@ -163,15 +159,25 @@ function checkedCode(value: unknown) {
   return code;
 }
 
-function findRoom(value: unknown, now: number) {
+async function withRoom(value: unknown, handle: (room: Room, close: () => void, now: number) => Response) {
   const code = checkedCode(value);
+  const shared = sharedRoomStore();
+  if (shared) {
+    const result = await shared.change(code, (room, close, now) => {
+      pruneGuests(room, now);
+      return handle(room, close, now);
+    });
+    if (result) return result;
+    throw new RouteError(404, "This room code has expired or does not exist.");
+  }
+  const now = Date.now();
   const room = state.rooms.get(code);
   if (!room || room.expiresAt <= now) {
     state.rooms.delete(code);
     throw new RouteError(404, "This room code has expired or does not exist.");
   }
   pruneGuests(room, now);
-  return room;
+  return handle(room, () => { state.rooms.delete(code); }, now);
 }
 
 function makeMember(name: string, role: "host" | "guest", now: number): Member {
@@ -268,72 +274,74 @@ function displayName(input: unknown) {
 }
 
 export async function enterRoom(request: Request) {
-  const now = Date.now();
-  cleanup(now);
-  limitRoomEntry(request, now);
+  const shared = sharedRoomStore();
+  if (!shared) cleanup(Date.now());
+  await limitRoomEntry(request, Date.now());
   const data = await readObject(request);
   const name = displayName(data.name);
 
   if (data.action === "create") {
-    if (state.rooms.size >= MAX_ROOMS) throw new RouteError(503, "Cowork is at capacity. Try again shortly.");
-    let code: string;
-    do {
-      code = Array.from(randomBytes(8), (value) => CODE_ALPHABET[value & 31]).join("");
-    } while (state.rooms.has(code));
-
+    const now = Date.now();
     const host = makeMember(name, "host", now);
-    const room: Room = {
-      code,
-      hostId: host.id,
-      expiresAt: now + ROOM_LIFETIME,
-      members: new Map([[host.id, host]]),
-    };
-    state.rooms.set(code, room);
-    return respond(session(room, host, now), 201);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const code = Array.from(randomBytes(8), (value) => CODE_ALPHABET[value & 31]).join("");
+      const room: Room = { code, hostId: host.id, expiresAt: now + ROOM_LIFETIME, members: new Map([[host.id, host]]) };
+      if (shared) {
+        const result = await shared.create(room, now, MAX_ROOMS);
+        if (result === "full") break;
+        if (result === "collision") continue;
+      } else {
+        if (state.rooms.size >= MAX_ROOMS) break;
+        if (state.rooms.has(code)) continue;
+        state.rooms.set(code, room);
+      }
+      return respond(session(room, host, now), 201);
+    }
+    throw new RouteError(503, "Cowork is at capacity. Try again shortly.");
   }
 
   if (data.action === "join") {
-    const room = findRoom(data.code, now);
-    if (room.members.size >= MAX_PARTICIPANTS) {
-      throw new RouteError(409, "This room already has four guests or requests to join.");
-    }
-    const guest = makeMember(name, "guest", now);
-    room.members.set(guest.id, guest);
-    return respond(session(room, guest, now), 201);
+    return withRoom(data.code, (room, _close, now) => {
+      if (room.members.size >= MAX_PARTICIPANTS) {
+        throw new RouteError(409, "This room already has four guests or requests to join.");
+      }
+      const guest = makeMember(name, "guest", now);
+      room.members.set(guest.id, guest);
+      return respond(session(room, guest, now), 201);
+    });
   }
 
   throw new RouteError(400, "Choose whether to create or join a room.");
 }
 
 export function pollRoom(request: Request, code: string) {
-  const now = Date.now();
-  const room = findRoom(code, now);
-  const member = requireMember(request, room);
-  requireVersion(request, member);
-  member.lastSeenAt = now;
-
   const params = new URL(request.url).searchParams;
   const after = Number(params.get("after") ?? "0");
-  if (!Number.isSafeInteger(after) || after < 0 || after >= member.nextEventId) {
-    throw new RouteError(400, "Invalid room event cursor.");
-  }
-  const firstEvent = member.events[0];
-  if (firstEvent && firstEvent.id > after + 1) {
-    throw new RouteError(409, "This room connection needs to rejoin.");
-  }
-  member.events = member.events.filter((event) => event.id > after);
+  return withRoom(code, (room, _close, now) => {
+    const member = requireMember(request, room);
+    requireVersion(request, member);
+    if (now - member.lastSeenAt >= HEARTBEAT_INTERVAL) member.lastSeenAt = now;
 
-  const result: RoomPoll = { snapshot: snapshot(room, member, now), events: member.events };
-  if (params.get("ice") === "1" && member.status === "approved") {
-    result.iceServers = iceServers();
-  }
-  return respond(result);
+    if (!Number.isSafeInteger(after) || after < 0 || after >= member.nextEventId) {
+      throw new RouteError(400, "Invalid room event cursor.");
+    }
+    const firstEvent = member.events[0];
+    if (firstEvent && firstEvent.id > after + 1) {
+      throw new RouteError(409, "This room connection needs to rejoin.");
+    }
+    if (firstEvent && firstEvent.id <= after) member.events = member.events.filter((event) => event.id > after);
+    const result: RoomPoll = { snapshot: snapshot(room, member, now), events: member.events };
+    if (params.get("ice") === "1" && member.status === "approved") result.iceServers = iceServers();
+    return respond(result);
+  });
 }
 
 export async function actInRoom(request: Request, code: string) {
   const data = await readObject(request);
-  const now = Date.now();
-  const room = findRoom(code, now);
+  return withRoom(code, (room, close, now) => applyRoomAction(request, room, close, now, data));
+}
+
+function applyRoomAction(request: Request, room: Room, close: () => void, now: number, data: Record<string, unknown>) {
   const member = requireMember(request, room);
 
   if (data.action === "resume") {
@@ -354,7 +362,7 @@ export async function actInRoom(request: Request, code: string) {
       return respond(snapshot(room, member, now));
     }
     case "leave": {
-      if (member.role === "host") state.rooms.delete(room.code);
+      if (member.role === "host") close();
       else room.members.delete(member.id);
       return respond({ ok: true });
     }
