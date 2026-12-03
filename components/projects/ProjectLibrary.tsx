@@ -67,8 +67,7 @@ export function ProjectLibrary() {
 
   useEffect(() => {
     let live = true;
-    void listProjects().then(async (available) => {
-      const projects = available as LocalProject[];
+    void listProjects().then(async (projects: LocalProject[]) => {
       const availableHere = await Promise.all(projects.map(async (project) =>
         project.owner !== "guest" || await listTracks(project.id).then((tracks) => tracks.some((track) => track.chunkCount > 0)).catch(() => false)));
       if (live) setProjects(projects.filter((_, index) => availableHere[index]));

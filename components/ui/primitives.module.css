@@ -14,7 +14,6 @@
 }
 .button:not(.bare).regular { min-height: 40px; }
 .button:not(.bare).small { min-height: 34px; padding-inline: 10px; font-size: 12px; }
-.button:not(.bare).icon { width: 36px; height: 36px; padding: 0; }
 .primary { background: var(--action-fill); color: var(--ink); }
 .primary:hover:not(:disabled) { background: var(--action-hover); }
 .destructive { background: var(--error); color: var(--ink); }

@@ -19,7 +19,6 @@ const buttonVariants = cva(styles.button, {
     size: {
       default: styles.regular,
       sm: styles.small,
-      icon: styles.icon,
     },
   },
   defaultVariants: { variant: "default", size: "default" },

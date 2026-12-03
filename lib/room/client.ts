@@ -15,15 +15,13 @@ import {
   type RoomSource,
 } from "./protocol";
 
-export type { RoomCredentials, RoomParticipant, RoomRole, RoomSnapshot, RoomSource } from "./protocol";
-export type RoomSources = Partial<Record<RoomSource, MediaStreamTrack | null>>;
+type RoomSources = Partial<Record<RoomSource, MediaStreamTrack | null>>;
 
-export interface RoomCallbacks {
+interface RoomCallbacks {
   onRoom?(snapshot: RoomSnapshot): void;
   onTrack?(peerId: string, source: RoomSource, track: MediaStreamTrack | null): void;
   onChannel?(peerId: string, channel: RTCDataChannel): void;
-  onControl?(data: unknown, peerId: string): void;
-  onConnectionState?(peerId: string, state: RTCPeerConnectionState): void;
+  onControl?(data: unknown): void;
   onScreenRejected?(error: Error): void;
   onError?(error: Error): void;
   onClose?(reason: Error): void;
@@ -176,18 +174,6 @@ export class RoomConnection {
       }
     }
     await this.action({ action: "control", data });
-  }
-
-  getChannel(peerId: string) {
-    return this.peers.get(peerId)?.channel;
-  }
-
-  sendData(peerId: string, data: string | ArrayBuffer) {
-    const channel = this.getChannel(peerId);
-    if (channel?.readyState !== "open") return false;
-    if (typeof data === "string") channel.send(data);
-    else channel.send(data);
-    return true;
   }
 
   setSources(sources: RoomSources) {
@@ -385,7 +371,6 @@ export class RoomConnection {
     };
     pc.onconnectionstatechange = () => {
       if (this.peers.get(peer.id) !== peer) return;
-      this.callbacks.onConnectionState?.(peer.id, pc.connectionState);
       if (pc.connectionState === "connected") {
         clearTimeout(peer.restartTimer);
         peer.restartTimer = undefined;
@@ -416,7 +401,7 @@ export class RoomConnection {
       channel.addEventListener("message", ({ data }: MessageEvent) => {
         if (peer.channel !== channel || typeof data !== "string" || !data.startsWith('{"type":"capture-control",')) return;
         try {
-          this.callbacks.onControl?.(JSON.parse(data).data, peer.id);
+          this.callbacks.onControl?.(JSON.parse(data).data);
         } catch (error) {
           this.report(error);
         }
@@ -484,7 +469,7 @@ export class RoomConnection {
 
   private async handleEvent(event: RoomEvent) {
     if (event.kind === "control") {
-      if (event.from === this.hostId) this.callbacks.onControl?.(event.data, event.from);
+      if (event.from === this.hostId) this.callbacks.onControl?.(event.data);
       return;
     }
 
@@ -590,6 +575,5 @@ export class RoomConnection {
     for (const source of ROOM_SOURCES) {
       if (peer.visibleTracks[source]) this.callbacks.onTrack?.(peer.id, source, null);
     }
-    this.callbacks.onConnectionState?.(peer.id, "closed");
   }
 }

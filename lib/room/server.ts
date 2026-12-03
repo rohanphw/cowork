@@ -56,7 +56,7 @@ const headers = {
   "Referrer-Policy": "no-referrer",
 };
 
-export function respond(data: unknown, status = 200) {
+function respond(data: unknown, status = 200) {
   return Response.json(data, { status, headers });
 }
 

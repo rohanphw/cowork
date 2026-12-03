@@ -10,4 +10,4 @@ export {
 } from "./storage";
 export { connectRecordingChannel } from "./transfer";
 export type { TransferStatus } from "./transfer";
-export type { RecordingProject, RecordingTrack, TrackKind } from "./types";
+export type { RecordingProject, RecordingTrack } from "./types";

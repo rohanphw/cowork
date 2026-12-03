@@ -26,8 +26,6 @@ import { useBackdropImage } from "./use-backdrop-image";
 import { usePreview } from "./use-preview";
 import styles from "./editor.module.css";
 
-export type { EditorCut, EditorProject, EditorTrack } from "@/lib/editor/model";
-
 type Props = {
   project: EditorProject;
   onBack: () => void;

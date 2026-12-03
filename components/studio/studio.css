@@ -14,7 +14,6 @@
 .lobby-form label, .spotlight-select { display: grid; gap: 7px; font-size: 14px; color: var(--cream); font-weight: 550; }
 .lobby-form input { min-width: 0; min-height: 49px; background: #101012; padding: 12px; }
 .lobby-form input[name="code"] { font-variant-numeric: tabular-nums; letter-spacing: .14em; font-weight: 620; }
-.lobby-form .button { width: 100%; min-height: 49px; margin-top: 3px; justify-content: space-between; }
 .lobby-switch { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); margin-top: 21px; padding-top: 11px; }
 
 .library-content { width: min(100% - 80px, 1360px); margin-inline: auto; padding: clamp(43px, 7vw, 100px) 0 64px; }
@@ -34,8 +33,7 @@
 .project-main strong, .project-main small { max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .project-main strong { font: 400 clamp(24px, 3.1vw, 38px)/1.1 var(--font-display); margin: 11px 0 3px; padding-right: 36px; }
 .project-main small { color: var(--studio-muted); font-size: 13px; }
-.project-delete { position: absolute; right: 0; margin-top: -45px; }
-.project-delete { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; background: var(--studio-panel); border: 0; color: var(--studio-muted); border-radius: 6px; }
+.project-delete { position: absolute; right: 0; margin-top: -45px; display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; background: var(--studio-panel); border: 0; color: var(--studio-muted); border-radius: 6px; }
 .project-delete:hover { background: var(--studio-raised); color: var(--error); }
 
 .room-waiting { display: flex; flex-direction: column; }

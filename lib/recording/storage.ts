@@ -91,11 +91,6 @@ export async function listTracks(projectId: string): Promise<RecordingTrack[]> {
   return tracks.sort((a, b) => a.offsetMs - b.offsetMs || a.id.localeCompare(b.id));
 }
 
-export async function readTrack(trackId: string): Promise<RecordingTrack | undefined> {
-  const db = await openDatabase();
-  return getResult(db.transaction("tracks").objectStore("tracks").get(trackId));
-}
-
 export async function openTrack(identity: TrackIdentity): Promise<RecordingTrack> {
   const db = await openDatabase();
   const tx = db.transaction("tracks", "readwrite");

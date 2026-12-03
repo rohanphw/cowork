@@ -1,5 +1,5 @@
 export type EditorLayout = "auto" | "focus" | "grid" | "pip";
-export type EditorTrackKind = "camera" | "microphone" | "screen" | "screen-audio";
+type EditorTrackKind = "camera" | "microphone" | "screen" | "screen-audio";
 export type BubblePosition = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 export type FramePlacement = { x: number; y: number; width: number; height: number };
 
@@ -63,7 +63,7 @@ export type EditorEdit = {
   transforms: Record<string, SourceTransform>;
 };
 
-export const defaultCut: EditorCut = { timeMs: 0, layout: "auto", zoom: 1, bubblePosition: "bottom-right" };
+const defaultCut: EditorCut = { timeMs: 0, layout: "auto", zoom: 1, bubblePosition: "bottom-right" };
 export const defaultBackdrop: EditorBackdrop = { mode: "solid", color: "#151514", gradientColor: "#565664", angle: 135, padding: 4.6, radius: 1.4, shadow: 0, blur: 0 };
 export const defaultTransform: SourceTransform = { mirrorX: false, flipY: false, rotation: 0, fit: "auto", zoom: 1, x: 0, y: 0 };
 

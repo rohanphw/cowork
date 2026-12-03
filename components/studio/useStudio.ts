@@ -372,7 +372,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         const previous = getGuestSession(code);
         if (previous) {
           try {
-            const project = previous.projectId ? await getProject(previous.projectId) as LocalProject | undefined : undefined;
+            const project = previous.projectId ? await getProject(previous.projectId) : undefined;
             const connection = await RoomConnection.resume(previous.credentials, callbacks(name));
             adopt(connection);
             persistSession(connection, project?.id);
@@ -400,7 +400,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     if (!session) return;
     setRoomState("connecting");
     try {
-      const project = session.projectId ? await getProject(session.projectId) as LocalProject | undefined : undefined;
+      const project = session.projectId ? await getProject(session.projectId) : undefined;
       const connection = await RoomConnection.resume(session.credentials, callbacks());
       adopt(connection);
       persistSession(connection, project?.id);

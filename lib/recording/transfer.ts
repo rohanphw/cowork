@@ -357,7 +357,6 @@ export function connectRecordingChannel(options: TransferOptions) {
   sync();
 
   return {
-    sync,
     finish,
     dispose() {
       if (disposed) return;
