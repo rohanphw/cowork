@@ -1,0 +1,199 @@
+"use client";
+
+import { useState, type MouseEvent } from "react";
+import {
+  ArrowRight, Check, Clapperboard, Copy, LayoutGrid, LockKeyhole, LogOut, Maximize, Mic, MicOff,
+  Monitor, MonitorUp, PictureInPicture2, Square, X,
+} from "lucide-react";
+import { Brand } from "@/components/Brand";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import type { RoomParticipant } from "@/lib/room/protocol";
+import { initials, type Layout } from "./session";
+import type { StudioModel } from "./useStudio";
+import type { Sources } from "./useLocalSources";
+import { DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
+
+const layouts = [
+  { value: "auto", label: "Auto", icon: Monitor },
+  { value: "grid", label: "Grid", icon: LayoutGrid },
+  { value: "focus", label: "Focus", icon: Maximize },
+  { value: "pip", label: "Picture-in-picture", icon: PictureInPicture2 },
+] satisfies { value: Layout; label: string; icon: typeof Monitor }[];
+
+function ParticipantTile({ participant, sources, self }: {
+  participant: RoomParticipant; sources?: Sources; self: boolean;
+}) {
+  return (
+    <div className={`participant-tile${self ? " participant-self" : ""}`}>
+      {sources?.camera ? <MediaTrack track={sources.camera} /> : <div className="participant-placeholder"><span>{initials(participant.name)}</span></div>}
+      <div className="participant-caption"><span>{participant.name}{self ? " (you)" : ""}</span>{sources?.microphone ? <Mic size={13} /> : <MicOff size={13} />}</div>
+    </div>
+  );
+}
+
+export default function RoomView({ model, onOpenEditor }: {
+  model: StudioModel;
+  onOpenEditor: () => void;
+}) {
+  const { room, snapshot, remoteSources, local, takeState, transfer, stage } = model;
+  const [title, setTitle] = useState("Untitled recording");
+  const [copied, setCopied] = useState<"code" | "invite" | "">("");
+
+  if (!room || !snapshot) return <main className="studio-load" aria-busy="true"><Brand /><p>Connecting to room</p></main>;
+
+  const ownId = room.participantId;
+  const self = snapshot.participants.find(({ id }) => id === ownId);
+  const approved = snapshot.participants.filter(({ status }) => status === "approved");
+  const requests = snapshot.participants.filter(({ status }) => status === "pending");
+  const host = room.role === "host";
+  const sourcesFor = (participant: RoomParticipant) => participant.id === ownId ? local.sources : remoteSources[participant.id];
+  const sharing = approved.find((participant) => sourcesFor(participant)?.screen);
+  const sharingTrack = sharing && sourcesFor(sharing)?.screen;
+  const screenOccupied = approved.some((participant) => participant.id !== ownId
+    && (participant.sources.includes("screen") || remoteSources[participant.id]?.screen));
+  const spotlight = approved.find(({ id }) => id === stage.focusPeerId) ?? approved[0];
+  const showScreen = sharingTrack && (stage.layout === "auto" || stage.layout === "pip");
+  const stageFormat = showScreen ? stage.layout === "pip" ? "pip" : "screen" : stage.layout === "focus" ? "focus" : "grid";
+  const hasSources = approved.some((participant) => Object.values(sourcesFor(participant) ?? {}).some(Boolean));
+  const locked = takeState === "arming" || takeState === "finishing";
+  const isRecording = takeState === "recording";
+  const hasTransfer = takeState === "finished" && (host ? model.pending > 0 : model.guestStatus !== "saved");
+
+  async function copy(kind: "code" | "invite") {
+    if (!room) return;
+    try {
+      const text = kind === "code" ? room.code : new URL(`/studio?mode=join&code=${room.code}`, window.location.origin).href;
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+    } catch {
+      model.setError("Clipboard access is unavailable. You can select and copy the room code.");
+    }
+  }
+
+  function requestLeave(event: MouseEvent<HTMLButtonElement>) {
+    if (model.hasUnfinished) return;
+    event.preventDefault();
+    void model.leave();
+  }
+
+  if (self?.status !== "approved") return (
+    <main className="studio-surface room-waiting">
+      <header className="studio-header"><Brand linked={false} /><span className="studio-header-note"><LockKeyhole size={13} /> Private room</span></header>
+      <section className="waiting-panel">
+        <div className="studio-header-note"><span className="status-dot" /> Room {room.code}</div>
+        <h1>{self ? "Waiting for the host." : "Room unavailable."}</h1>
+        <p>{self ? "You’ll enter automatically once the host approves your request." : "This room has closed or the host removed your access."}</p>
+        {model.error && <p className="studio-error" role="alert">{model.error}</p>}
+        <Button variant="secondary" onClick={() => void model.leave()}><LogOut size={16} /> Leave room</Button>
+      </section>
+    </main>
+  );
+
+  return (
+    <AlertDialog>
+      <main className="studio-surface room-shell">
+        <header className="studio-header room-header">
+          <Brand linked={false} />
+          <div className="room-session-title">
+            {host ? <Input unstyled aria-label="Recording title" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} readOnly={locked || isRecording} /> : <span>Room {room.code}</span>}
+          </div>
+          <RecordingClock started={model.startedLocal} state={takeState} />
+          <AlertDialogTrigger asChild>
+            <Button variant="secondary" size="sm" className="leave-button" onClick={requestLeave} title="Leave room" aria-label="Leave"><LogOut size={15} /><span>Leave</span></Button>
+          </AlertDialogTrigger>
+        </header>
+        <div className="room-workspace">
+          <section className="room-main" aria-label="Live studio">
+            <div className={`room-stage stage-${stageFormat}`} data-participants={approved.length}>
+              {showScreen && <div className="room-shared"><MediaTrack track={sharingTrack} /><div className="participant-caption"><MonitorUp size={14} /> {sharing.name}’s screen</div></div>}
+              <div className="stage-people">
+                {(stageFormat === "focus" || stageFormat === "pip" ? (spotlight ? [spotlight] : []) : approved).map((participant) => (
+                  <ParticipantTile key={participant.id} participant={participant} sources={sourcesFor(participant)} self={participant.id === ownId} />
+                ))}
+              </div>
+            </div>
+            <div className="studio-controls">
+              <DeviceControls local={local} screenOccupied={screenOccupied} qualityLocked={isRecording || locked} />
+              {host && (
+                <div className="record-actions">
+                  {takeState === "finished" && model.lastProject && <Button variant="secondary" onClick={onOpenEditor}>Open editor <ArrowRight size={16} /></Button>}
+                  {isRecording ? <Button className="button-stop" onClick={() => void model.stop()}><Square size={13} fill="currentColor" /> Stop recording</Button>
+                    : <Button className="record-button" disabled={locked || Boolean(local.busy) || !hasSources || hasTransfer} title={!hasSources ? "Enable a camera, mic, or screen to start" : hasTransfer ? "Waiting for guest recordings" : undefined} onClick={() => void model.start(title, self.name)}><span className="record-glyph" />{takeState === "arming" ? "Starting…" : takeState === "finishing" ? "Saving…" : "Record"}</Button>}
+                </div>
+              )}
+            </div>
+            {approved.filter((participant) => participant.id !== ownId).map((participant) => {
+              const input = sourcesFor(participant);
+              return <div key={participant.id} className="remote-audio">{input?.microphone && <MediaTrack track={input.microphone} audio />}{input?.screenAudio && <MediaTrack track={input.screenAudio} audio />}</div>;
+            })}
+            {model.error && <div className="studio-error room-error" role="alert"><span>{model.error}</span><Button variant="bare" type="button" aria-label="Dismiss message" onClick={() => model.setError("")}><X size={16} /></Button></div>}
+            {!host && takeState === "finished" && (
+              <div className={`guest-transfer${model.guestStatus === "saved" ? " guest-saved" : ""}`} role="status">
+                {model.guestStatus === "saved" ? <><Check size={16} /> Safe to close. The host received your tracks.</>
+                  : model.guestStatus === "error" || model.guestStatus === "incomplete" ? <><Clapperboard size={16} /> The host received an incomplete take. Saved footage remains in this browser.</>
+                    : <><span className="status-dot" /> Sending tracks to the host. Keep this tab open.</>}
+              </div>
+            )}
+          </section>
+
+          <aside className="room-sidebar" aria-label="Room controls">
+            <section className="side-section invite-section">
+              <h2>Room</h2>
+              <div className="room-code"><code>{room.code}</code><Button variant="bare" type="button" aria-label="Copy room code" title="Copy room code" onClick={() => void copy("code")}>{copied === "code" ? <Check size={15} /> : <Copy size={15} />}</Button></div>
+              <Button variant="secondary" size="sm" className="invite-button" onClick={() => void copy("invite")}>{copied === "invite" ? <Check size={14} /> : <Copy size={14} />}{copied === "invite" ? "Invite copied" : "Copy invite link"}</Button>
+            </section>
+            <section className="side-section">
+              <h2>In the room <span className="side-count">{approved.length}/5</span></h2>
+              <ul className="participant-list">
+                {approved.map((participant) => (
+                  <li key={participant.id}>
+                    <span className="participant-initial">{initials(participant.name)}</span>
+                    <span className="side-person"><strong>{participant.name}{participant.id === ownId ? " (you)" : ""}</strong><small>{participant.role === "host" ? "Host" : transfer[participant.id] === "saved" ? "Tracks saved" : transfer[participant.id] === "transferring" ? "Sending tracks" : transfer[participant.id] === "incomplete" ? "Incomplete transfer" : "Guest"}</small></span>
+                    {host && participant.role === "guest" && <Button variant="bare" type="button" className="remove-person" aria-label={`Remove ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={14} /></Button>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+            {host && requests.length > 0 && (
+              <section className="side-section requests-section">
+                <h2>Join requests <span className="side-count">{requests.length}</span></h2>
+                {requests.map((participant) => (
+                  <div className="join-request" key={participant.id}><strong>{participant.name}</strong><Button variant="bare" type="button" title="Decline" aria-label={`Decline ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={15} /></Button><Button variant="bare" type="button" title="Approve" aria-label={`Approve ${participant.name}`} onClick={() => void model.moderate(participant.id, true)}><Check size={16} /></Button></div>
+                ))}
+              </section>
+            )}
+            {host && (
+              <section className="side-section layout-section">
+                <h2>Layout</h2>
+                <div className="layout-options">
+                  {layouts.map(({ value, label, icon: Icon }) => <Button variant="bare" type="button" key={value} aria-pressed={stage.layout === value} onClick={() => model.chooseLayout(value, stage.focusPeerId)}><Icon size={18} /><span>{label}</span></Button>)}
+                </div>
+                {(stage.layout === "focus" || stage.layout === "pip") && (
+                  <div className="spotlight-select">
+                    <Label htmlFor="featured-camera">Featured camera</Label>
+                    <Select value={spotlight?.id ?? ""} onValueChange={(id) => model.chooseLayout(stage.layout, id)}>
+                      <SelectTrigger id="featured-camera" size="sm"><SelectValue placeholder="Choose a guest" /></SelectTrigger>
+                      <SelectContent>{approved.map((person) => <SelectItem key={person.id} value={person.id}>{person.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </section>
+            )}
+          </aside>
+        </div>
+      </main>
+      <AlertDialogContent className="studio-dialog">
+        <AlertDialogTitle>Leave this room?</AlertDialogTitle>
+        <AlertDialogDescription>{isRecording || takeState === "arming" ? "Leaving will stop your current recording." : "Some tracks are still transferring. Leaving can interrupt delivery."}</AlertDialogDescription>
+        <div className="studio-dialog-actions">
+          <AlertDialogCancel asChild><Button variant="secondary">Stay in room</Button></AlertDialogCancel>
+          <AlertDialogAction asChild><Button onClick={() => void model.leave()}>Leave room</Button></AlertDialogAction>
+        </div>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

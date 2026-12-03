@@ -1,0 +1,178 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { RoomSource } from "@/lib/room/protocol";
+
+export type Sources = Partial<Record<RoomSource, MediaStreamTrack>>;
+export type Device = "camera" | "microphone" | "screen";
+
+export const captureProfiles = [
+  { id: "auto", label: "Best available", width: 3840, height: 2160 },
+  { id: "720p", label: "720p", width: 1280, height: 720 },
+  { id: "1080p", label: "1080p", width: 1920, height: 1080 },
+  { id: "1440p", label: "1440p", width: 2560, height: 1440 },
+  { id: "2160p", label: "4K (2160p)", width: 3840, height: 2160 },
+] as const;
+type CaptureProfile = (typeof captureProfiles)[number];
+const qualityKey = "cowork.capture-quality";
+
+function storedProfile() {
+  try {
+    const id = localStorage.getItem(qualityKey);
+    return captureProfiles.find((profile) => profile.id === id) ?? captureProfiles[0];
+  } catch {
+    return captureProfiles[0];
+  }
+}
+
+function videoConstraints(profile: CaptureProfile, device: "camera" | "screen", track?: MediaStreamTrack): MediaTrackConstraints {
+  const frameRate = { ideal: 30 };
+  if (device === "screen" && profile.id === "auto") return { frameRate };
+  const settings = track?.getSettings();
+  const portrait = (settings?.height ?? 0) > (settings?.width ?? 0);
+  const width = portrait ? profile.height : profile.width;
+  const height = portrait ? profile.width : profile.height;
+  return profile.id === "auto"
+    ? { width: { ideal: width }, height: { ideal: height }, frameRate }
+    : { width: { ideal: width, max: width }, height: { ideal: height, max: height }, frameRate };
+}
+
+export function useLocalSources(onChange: (sources: Sources) => void, onError: (message: string) => void) {
+  const [sources, setSources] = useState<Sources>({});
+  const [busy, setBusy] = useState<Device | "quality" | null>(null);
+  const [quality, setQuality] = useState(storedProfile);
+  const live = useRef<Sources>({});
+  const generation = useRef(0);
+  const acquiring = useRef(false);
+
+  function publish(next: Sources) {
+    live.current = next;
+    setSources(next);
+    onChange(next);
+  }
+
+  function disable(device: Device, expected?: MediaStreamTrack) {
+    const track = live.current[device];
+    if (expected && track !== expected) return;
+    const next = { ...live.current };
+    delete next[device];
+    if (device === "screen") {
+      next.screenAudio?.stop();
+      delete next.screenAudio;
+    }
+    track?.stop();
+    publish(next);
+  }
+
+  function clear() {
+    generation.current++;
+    Object.values(live.current).forEach((track) => track.stop());
+    publish({});
+  }
+
+  async function chooseQuality(id: string) {
+    const profile = captureProfiles.find((entry) => entry.id === id);
+    if (!profile || profile.id === quality.id || acquiring.current) return;
+    setQuality(profile);
+    try { localStorage.setItem(qualityKey, profile.id); } catch {}
+
+    const camera = live.current.camera;
+    const screen = live.current.screen;
+    if (!camera && !screen) return;
+    const requestGeneration = generation.current;
+    acquiring.current = true;
+    setBusy("quality");
+    try {
+      const results = await Promise.allSettled([
+        camera?.applyConstraints(videoConstraints(profile, "camera", camera)),
+        screen?.applyConstraints(videoConstraints(profile, "screen", screen)),
+      ]);
+      if (requestGeneration !== generation.current) return;
+      publish({ ...live.current });
+      if (results.some(({ status }) => status === "rejected")) {
+        onError("A source kept its available resolution. Check the size shown next to Capture quality.");
+      }
+    } finally {
+      acquiring.current = false;
+      setBusy(null);
+    }
+  }
+
+  async function toggle(device: Device) {
+    if (live.current[device]) {
+      disable(device);
+      return;
+    }
+    if (acquiring.current) return;
+    if (!navigator.mediaDevices || (device === "screen" && !navigator.mediaDevices.getDisplayMedia)) {
+      onError(device === "screen"
+        ? "Screen sharing requires a supported desktop browser over HTTPS."
+        : "Camera and microphone access requires HTTPS or localhost.");
+      return;
+    }
+
+    acquiring.current = true;
+    const requestGeneration = generation.current;
+    setBusy(device);
+    try {
+      const stream = device === "screen"
+        ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: true })
+        : await navigator.mediaDevices.getUserMedia({
+          video: device === "camera" ? videoConstraints(quality, "camera") : false,
+          audio: device === "microphone" ? { echoCancellation: true, noiseSuppression: true } : false,
+        }).catch((cause: unknown) => {
+          if (device !== "camera" || quality.id === "auto" || requestGeneration !== generation.current
+            || !(cause instanceof Error) || cause.name !== "OverconstrainedError") throw cause;
+          return navigator.mediaDevices.getUserMedia({ video: videoConstraints(captureProfiles[0], "camera"), audio: false });
+        });
+      if (requestGeneration !== generation.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const track = device === "microphone" ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
+      if (!track) {
+        stream.getTracks().forEach((source) => source.stop());
+        throw new Error("The selected device supplied no track.");
+      }
+      if (device === "screen" && quality.id !== "auto") {
+        await track.applyConstraints(videoConstraints(quality, "screen", track)).catch(() => {
+          if (requestGeneration === generation.current) onError("The shared screen kept its available resolution.");
+        });
+        if (requestGeneration !== generation.current) {
+          stream.getTracks().forEach((source) => source.stop());
+          return;
+        }
+      }
+      const next = { ...live.current, [device]: track };
+      const screenAudio = device === "screen" ? stream.getAudioTracks()[0] : undefined;
+      if (screenAudio) {
+        next.screenAudio = screenAudio;
+        screenAudio.addEventListener("ended", () => {
+          if (live.current.screenAudio !== screenAudio) return;
+          const updated = { ...live.current };
+          delete updated.screenAudio;
+          publish(updated);
+        }, { once: true });
+      }
+      track.addEventListener("ended", () => disable(device, track), { once: true });
+      publish(next);
+    } catch (error) {
+      if (requestGeneration !== generation.current) return;
+      const label = device === "screen" ? "screen share" : device;
+      onError(error instanceof DOMException && error.name === "NotAllowedError"
+        ? `Access to your ${label} was declined.`
+        : `Couldn’t start your ${label}. ${error instanceof Error ? error.message : ""}`.trim());
+    } finally {
+      acquiring.current = false;
+      setBusy(null);
+    }
+  }
+
+  useEffect(() => () => {
+    generation.current++;
+    Object.values(live.current).forEach((track) => track.stop());
+    live.current = {};
+  }, []);
+
+  return { sources, busy, quality, chooseQuality, toggle, clear };
+}

@@ -1,0 +1,138 @@
+import { finishTrack, openTrack, writeChunk } from "./storage";
+import type { RecordingProject, RecordingTrack, TrackIdentity, TrackKind } from "./types";
+
+interface RecorderOptions {
+  project: RecordingProject;
+  peerId: string;
+  label: string;
+  clockOffsetMs?: number;
+  onTrack?: (track: RecordingTrack) => void;
+  onError?: (error: Error) => void;
+}
+
+interface SourceRecorder {
+  source: MediaStreamTrack;
+  stop: () => void;
+}
+
+const mimeTypes = {
+  video: ["video/webm;codecs=vp8", "video/webm", "video/mp4"],
+  audio: ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"],
+};
+
+function encodingRate(kind: TrackKind, source: MediaStreamTrack) {
+  if (source.kind === "audio") return { audioBitsPerSecond: kind === "screen-audio" ? 192_000 : 128_000 };
+  const { width = 1920, height = 1080, frameRate = 30 } = source.getSettings();
+  const baseRate = kind === "screen" ? 8_000_000 : 5_500_000;
+  const ceiling = kind === "screen" ? 40_000_000 : 30_000_000;
+  const rate = baseRate * width * height / (1920 * 1080) * frameRate / 30;
+  return { videoBitsPerSecond: Math.round(Math.min(ceiling, Math.max(1_200_000, rate))) };
+}
+
+export function createRecorder(options: RecorderOptions) {
+  const { project, peerId, label, clockOffsetMs = 0, onTrack, onError } = options;
+  const projectClock = performance.now() - (Date.now() + clockOffsetMs - project.startedAt);
+  const sources = new Map<TrackKind, SourceRecorder>();
+  const pending = new Set<Promise<void>>();
+  let stopped = false;
+
+  function setSource(kind: TrackKind, source: MediaStreamTrack | null) {
+    if (stopped) return;
+    const previous = sources.get(kind);
+    if (previous?.source === source) return;
+    previous?.stop();
+    sources.delete(kind);
+    if (!source || source.readyState === "ended") return;
+
+    let recorder: MediaRecorder;
+    try {
+      const type = source.kind === "audio" ? "audio" : "video";
+      const mimeType = mimeTypes[type].find((mime) => MediaRecorder.isTypeSupported(mime));
+      const bitsPerSecond = encodingRate(kind, source);
+      recorder = new MediaRecorder(new MediaStream([source]), { ...bitsPerSecond, ...(mimeType && { mimeType }) });
+    } catch (error) {
+      onError?.(error instanceof Error ? error : new Error("This browser could not record the source."));
+      return;
+    }
+
+    const start = performance.now();
+    let stopAt: number | undefined;
+    let failed = false;
+    let chunkCount = 0;
+    let persisted: Promise<unknown> | undefined;
+    const identity: TrackIdentity = {
+      id: crypto.randomUUID(),
+      projectId: project.id,
+      peerId,
+      label,
+      kind,
+      mimeType: recorder.mimeType,
+      offsetMs: Math.max(0, Math.round(start - projectClock)),
+    };
+
+    function stopSource() {
+      stopAt ??= performance.now();
+      source?.removeEventListener("ended", stopSource);
+      if (recorder.state !== "inactive") recorder.stop();
+      if (sources.get(kind)?.source === source) sources.delete(kind);
+    }
+
+    function fail(error: unknown) {
+      if (failed) return;
+      failed = true;
+      stopSource();
+      onError?.(error instanceof Error ? error : new Error("This source could not be saved."));
+    }
+
+    function elapsed() {
+      return Math.max(1, Math.round((stopAt ?? performance.now()) - start));
+    }
+
+    const done = new Promise<void>((resolve) => {
+      recorder.onstop = async () => {
+        source.removeEventListener("ended", stopSource);
+        try {
+          await persisted;
+          if (!failed && chunkCount > 0) {
+            const track = await finishTrack(identity.id, chunkCount, elapsed());
+            onTrack?.(track);
+          }
+        } catch (error) {
+          fail(error);
+        } finally {
+          resolve();
+        }
+      };
+    });
+
+    recorder.ondataavailable = ({ data }) => {
+      if (!data.size || failed) return;
+      const index = chunkCount++;
+      const durationMs = elapsed();
+      persisted = (persisted ?? openTrack({ ...identity, mimeType: data.type || identity.mimeType }))
+        .then(() => writeChunk(identity.id, index, data, durationMs))
+        .then((track) => onTrack?.(track));
+      void persisted.catch(fail);
+    };
+    recorder.onerror = () => fail(new Error("The browser stopped recording this source."));
+
+    try {
+      recorder.start(1000);
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    source.addEventListener("ended", stopSource, { once: true });
+    sources.set(kind, { source, stop: stopSource });
+    pending.add(done);
+    void done.then(() => pending.delete(done));
+  }
+
+  async function stop(): Promise<void> {
+    stopped = true;
+    for (const source of sources.values()) source.stop();
+    await Promise.all(pending);
+  }
+
+  return { setSource, stop };
+}
