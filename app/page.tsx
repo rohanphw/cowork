@@ -34,7 +34,7 @@ export default function Home() {
         <Brand />
         <nav aria-label="Main navigation">
           <a className="nav-how" href="#how-it-works">How it works</a>
-          <Link href="/studio?mode=projects">My projects</Link>
+          <Link href="/projects">My projects</Link>
         </nav>
       </header>
       <section className="landing-hero landing-width" aria-labelledby="hero-title">
@@ -62,7 +62,7 @@ export default function Home() {
           ))}
         </ul>
       </section>
-      <footer className="landing-footer landing-width"><Brand /><Link href="/studio?mode=projects">My projects</Link></footer>
+      <footer className="landing-footer landing-width"><Brand /><Link href="/projects">My projects</Link></footer>
     </main>
   );
 }

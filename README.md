@@ -2,6 +2,12 @@
 
 Cowork is a private browser recording studio for product demos, walkthroughs, and introductions. A host can admit up to four guests, share a screen, and record into a local multitrack editor.
 
+## Host your own Cowork
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Frohanphw%2Fcowork&project-name=cowork&repository-name=cowork&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22upstash%22%2C%22productSlug%22%3A%22upstash-kv%22%2C%22protocol%22%3A%22storage%22%7D%5D&env=COWORK_ROOM_STORE_KEY%2CCOWORK_STUN_URLS&envDefaults=%7B%22COWORK_STUN_URLS%22%3A%22stun%3Astun.cloudflare.com%3A3478%22%7D&envLink=https%3A%2F%2Fgithub.com%2Frohanphw%2Fcowork%2Fblob%2Fmaster%2FDEPLOYMENT.md%23environment-variables)
+
+Generate your own room key before deploying. Choose the Upstash **Free** plan if you want a no-cost database. Vercel Hobby is for personal, non-commercial use. See the [deployment guide](DEPLOYMENT.md) for the key command, manual setup, and a room test.
+
 ## Run locally
 
 Use Node.js 22 LTS, at least 22.13, and desktop Chrome or Edge.
@@ -38,16 +44,10 @@ Export at 720p, 1080p, 1440p, or 4K in landscape, portrait, or square. Available
 
 Choose **Download originals** to save a local ZIP with named source recordings, a `filemap.md` with timing and transfer status, and an `AGENTS.md` that describes the files.
 
-Projects reopen from **My projects** on the same browser profile. Cowork requests persistent storage where the browser supports it. Clearing the site’s data removes originals and local edits. Finished videos can be downloaded.
+Projects reopen from **My projects** at `/projects` on the same browser profile. Cowork requests persistent storage where the browser supports it. Clearing the site’s data removes originals and local edits. Finished videos can be downloaded.
 
 ## Hosting and data
 
-For Vercel production, connect Upstash Redis in the same region as the functions and set a stable server-only `COWORK_ROOM_STORE_KEY`. The variables are listed in [.env.example](.env.example). All instances share encrypted room membership, admission, and signaling. Redis expires each room four hours after creation, and leaving as host deletes it immediately. Rotating the encryption key invalidates active invites.
-
-Local development can run without Redis. A single long-lived Next.js Node instance behind HTTPS can also keep rooms in process memory, where a restart expires active invites.
-
-WebRTC carries the live call and sends recorded chunks to the host. Each browser saves source chunks locally in IndexedDB. A guest receives delivery confirmation after the host commits every chunk. The Next.js server handles room messages only. Hosting and relay logs should be configured for no user-data retention, and the reverse proxy should set a trusted client address for join throttling.
-
-For internet rooms, configure a STUN server for discovery and provision a TURN relay for networks that block direct connections. The default configuration uses local ICE candidates. Configure `COWORK_STUN_URLS`, `COWORK_TURN_URLS`, and `COWORK_TURN_SECRET` as shown in [.env.example](.env.example). Cowork generates time-limited TURN credentials for admitted participants. The relay forwards encrypted traffic in transit.
+Browsers store source recordings and edits in IndexedDB. WebRTC carries the call and transfers guest footage to the host. The Next.js server handles room messages. On Vercel, Upstash holds temporary, encrypted room membership and signaling so multiple server instances can serve the same room. See [hosting and data in the deployment guide](DEPLOYMENT.md#hosting-and-data).
 
 The homepage uses Server Components and locally bundled typography. The studio is a client-only entry point and loads the editor dynamically. The editor loads encoding code on demand. [Server and Client Components](https://nextjs.org/docs/app/getting-started/server-and-client-components) · [Lazy loading](https://nextjs.org/docs/app/guides/lazy-loading) · [Self-hosting Next.js](https://nextjs.org/docs/app/guides/self-hosting)

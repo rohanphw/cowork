@@ -4,7 +4,7 @@ import type { RoomCredentials } from "@/lib/room/protocol";
 const sessionKey = "cowork.room";
 
 export type Layout = "auto" | "focus" | "grid" | "pip";
-export type StudioMode = "host" | "join" | "projects" | "solo";
+export type StudioMode = "host" | "join" | "solo";
 export type StudioStage = { layout: Layout; focusPeerId?: string; hideNames?: boolean };
 export type StudioCut = StudioStage & { timeMs: number };
 export type CaptureTiming = { at: number; elapsedMs: number; paused: boolean };

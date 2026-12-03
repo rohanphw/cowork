@@ -225,6 +225,15 @@ export class RoomConnection {
     });
   }
 
+  async endRoom() {
+    try {
+      await api(path(this.code), jsonPost({ action: "end" }, this.headers()));
+    } catch (error) {
+      if (!(error instanceof RoomRequestError) || error.status !== 404) throw error;
+    }
+    this.close();
+  }
+
   private headers() {
     return {
       Authorization: `Bearer ${this.credentials.token}`,

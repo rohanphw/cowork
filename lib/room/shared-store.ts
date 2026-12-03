@@ -12,6 +12,7 @@ export type StoredRoom = {
   code: string;
   hostId: string;
   expiresAt: number;
+  ended?: boolean;
   members: Map<string, RoomMember>;
 };
 
@@ -37,6 +38,7 @@ const updateRoom = `
     redis.call("ZREM", KEYS[2], KEYS[1])
   else
     redis.call("SET", KEYS[1], ARGV[2], "PXAT", ARGV[3])
+    if ARGV[4] == "1" then redis.call("ZREM", KEYS[2], KEYS[1]) end
   end
   return 1
 `;
@@ -159,7 +161,7 @@ class SharedRoomStore {
       const after = deleted ? "" : serialize(room);
       if (!deleted && before === after) return result;
       if (await this.command<number>("EVAL", updateRoom, 2, key, `${this.namespace}:active`,
-        existing, deleted ? "" : this.seal(after, key), room.expiresAt) === 1) return result;
+        existing, deleted ? "" : this.seal(after, key), room.expiresAt, room.ended ? 1 : 0) === 1) return result;
     }
     throw new RoomStoreUnavailable();
   }

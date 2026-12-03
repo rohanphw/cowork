@@ -31,6 +31,7 @@ export type { EditorCut, EditorProject, EditorTrack } from "@/lib/editor/model";
 type Props = {
   project: EditorProject;
   onBack: () => void;
+  backLabel?: string;
   onTitleChange?: (title: string) => void;
   pendingTracks?: number;
   guestCount?: number;
@@ -91,7 +92,7 @@ function sourceTones(tracks: EditorTrack[]) {
   return tones;
 }
 
-export default function CoworkEditor({ project, onBack, onTitleChange, pendingTracks = 0, guestCount = 0, interrupted = 0, loadingTracks = false }: Props) {
+export default function CoworkEditor({ project, onBack, backLabel = "Back to projects", onTitleChange, pendingTracks = 0, guestCount = 0, interrupted = 0, loadingTracks = false }: Props) {
   const duration = timelineDuration(project);
   const [edit, setEdit] = useState(() => readEdit(project));
   const [title, setTitle] = useState(project.title);
@@ -298,7 +299,7 @@ export default function CoworkEditor({ project, onBack, onTitleChange, pendingTr
       <header className={styles.header}>
         <Brand linked={false} />
         <div className={styles.headerDivider} />
-        <Button variant="bare" type="button" className={styles.iconButton} onClick={leave} title="Back to projects" aria-label="Back to projects"><ArrowLeft size={19} /></Button>
+        <Button variant="bare" type="button" className={styles.iconButton} onClick={leave} title={backLabel} aria-label={backLabel}><ArrowLeft size={19} /></Button>
         <Input unstyled className={styles.title} value={title} aria-label="Project title" onChange={(event) => setTitle(event.target.value)} onBlur={saveTitle} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} maxLength={100} />
         <div className={styles.headerRight}>
           <span className={styles.saveStatus} data-error={storageError || undefined}><span />{storageError ? "Edits could not be saved" : "Saved on this device"}</span>

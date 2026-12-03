@@ -2,8 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
-  connectRecordingChannel, createRecorder, getProject, getTrackBlob, listTracks, saveProject, subscribeRecordingChanges,
-  type RecordingTrack, type TransferStatus,
+  connectRecordingChannel, createRecorder, getProject, saveProject, type TransferStatus,
 } from "@/lib/recording";
 import { RoomConnection } from "@/lib/room/client";
 import { ROOM_SOURCES, type RoomSnapshot } from "@/lib/room/protocol";
@@ -39,6 +38,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const sourcesRef = useRef<Sources>({});
   const stageRef = useRef<StudioStage>({ layout: "auto" });
   const finishing = useRef(false);
+  const leaving = useRef(false);
   const connections = useRef(new Map<string, number>());
   const [room, setRoom] = useState<RoomConnection | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
@@ -52,6 +52,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const [clock, setClock] = useState({ at: 0, elapsedMs: 0 });
   const [pendingAction, setPendingAction] = useState<"pause" | "resume" | "stop">();
   const [lastProject, setLastProject] = useState<LocalProject | null>(null);
+  const [endingRoom, setEndingRoom] = useState(false);
 
   const local = useLocalSources((sources) => {
     sourcesRef.current = sources;
@@ -332,7 +333,9 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         setRoomState("idle");
         setExpected([]);
         setTransfer({});
-        setError(cause.message);
+        setError(cause.message === "The host ended this room." && project
+          ? "The host ended this room. You can find your saved footage in My projects."
+          : cause.message);
       },
     };
   }
@@ -341,6 +344,8 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     activeRoom.current = connection;
     setRoom(connection);
     setRoomState("ready");
+    setTakeState("idle");
+    setLastProject(null);
     connection.setSources(sourcesRef.current);
   }
 
@@ -449,7 +454,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     }
   }
 
-  async function stop(immediate = false) {
+  async function stop(immediate = false, openEditor = true) {
     const current = solo ? null : activeRoom.current;
     const project = activeProject.current;
     if ((!solo && current?.role !== "host") || !project || project.closed || finishing.current || scheduled.current) return;
@@ -459,7 +464,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     if (!immediate) scheduleControl(command, current);
     const notify = current?.sendControl(command, true)
       .catch((cause: Error) => setError(cause.message));
-    if (immediate) await Promise.all([notify, finishTake(durationMs, true)]);
+    if (immediate) await Promise.all([notify, finishTake(durationMs, openEditor)]);
     else await notify;
   }
 
@@ -532,36 +537,52 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
 
   async function leave() {
     const current = activeRoom.current;
-    if (!current) return;
-    if (activeProject.current && !activeProject.current.closed) {
-      const duration = recordedTime(activeProject.current, Date.now() + current.serverTimeOffset);
-      clearScheduled();
-      if (current.role === "host") await stop(true);
-      else await finishTake(duration, false);
+    if (!current || leaving.current) return;
+    const host = current.role === "host";
+    const project = activeProject.current;
+    leaving.current = true;
+    if (host) setEndingRoom(true);
+    try {
+      if (project && !project.closed) {
+        const duration = recordedTime(project, Date.now() + current.serverTimeOffset);
+        clearScheduled();
+        if (host) await stop(true, false);
+        else await finishTake(duration, false);
+        if (!activeProject.current?.closed) return;
+      }
+      const finished = host && project && !project.closed ? activeProject.current : null;
+      if (host) {
+        await current.endRoom();
+      } else if (activeProject.current && guestStatus !== "saved") {
+        current.close();
+      } else {
+        removeGuestSession(current.code);
+        await current.leave().catch(() => current.close());
+      }
+      resetBindings();
+      channels.current.clear();
+      connections.current.clear();
+      activeRoom.current = null;
+      activeProject.current = null;
+      setSession();
+      local.clear();
+      setRoom(null);
+      setSnapshot(null);
+      setRemoteSources({});
+      setRoomState("idle");
+      setTakeState("idle");
+      setExpected([]);
+      setTransfer({});
+      setLastProject(null);
+      setError("");
+      rememberStage("auto");
+      if (finished) onEdit(finished);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Cowork couldn’t end the room. Try again.");
+    } finally {
+      leaving.current = false;
+      if (host) setEndingRoom(false);
     }
-    resetBindings();
-    channels.current.clear();
-    connections.current.clear();
-    if (current.role === "guest" && activeProject.current && guestStatus !== "saved") {
-      current.close();
-    } else {
-      if (current.role === "guest") removeGuestSession(current.code);
-      await current.leave().catch(() => current.close());
-    }
-    activeRoom.current = null;
-    activeProject.current = null;
-    setSession();
-    local.clear();
-    setRoom(null);
-    setSnapshot(null);
-    setRemoteSources({});
-    setRoomState("idle");
-    setTakeState("idle");
-    setExpected([]);
-    setTransfer({});
-    setLastProject(null);
-    setError("");
-    rememberStage("auto");
   }
 
   const pending = expected.filter((id) => transfer[id] !== "saved").length;
@@ -578,39 +599,9 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
 
   return {
     local, room, snapshot, roomState, takeState, error, setError, remoteSources, transfer, stage, clock, pendingAction,
-    lastProject, pending, guestCount: expected.length, interrupted, guestStatus, hasUnfinished,
+    lastProject, pending, guestCount: expected.length, interrupted, guestStatus, hasUnfinished, endingRoom,
     enter, start, stop, togglePause, chooseLayout, rename, moderate, leave,
   };
-}
-
-export function useProjectTracks(projectId: string | undefined) {
-  const [state, setState] = useState<{ projectId?: string; tracks: RecordingTrack[] }>({ tracks: [] });
-  useEffect(() => {
-    if (!projectId) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let live = true;
-    function update() {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!projectId) return;
-        void listTracks(projectId).then((tracks) => {
-          if (live) setState({ projectId, tracks });
-        }).catch(() => {
-          if (live) setState({ projectId, tracks: [] });
-        });
-      }, 75);
-    }
-    const unsubscribe = subscribeRecordingChanges((id) => { if (id === projectId) update(); });
-    update();
-    return () => { live = false; clearTimeout(timer); unsubscribe(); };
-  }, [projectId]);
-  return state.projectId === projectId ? state.tracks : undefined;
-}
-
-export async function loadTrack(id: string): Promise<Blob> {
-  const blob = await getTrackBlob(id);
-  if (!blob || blob.size === 0) throw new Error("This track has no saved footage.");
-  return blob;
 }
 
 export type StudioModel = ReturnType<typeof useStudio>;

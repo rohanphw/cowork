@@ -65,6 +65,12 @@ export default function RoomView({ model, onOpenEditor }: {
   const locked = takeState === "arming" || takeState === "finishing";
   const isRecording = takeState === "recording" || takeState === "paused";
   const hasTransfer = takeState === "finished" && (host ? model.pending > 0 : model.guestStatus !== "saved");
+  const leaveLabel = host ? "End room for everyone" : "Leave room";
+  const leaveDescription = host
+    ? isRecording ? "This stops the take and closes the room for everyone. Guests can download footage saved on their devices."
+      : hasTransfer ? "This closes the room and interrupts any remaining uploads. Guests can download footage saved on their devices."
+        : "Everyone will be disconnected and this room code will close."
+    : isRecording ? "Leaving will stop your current recording." : "Some tracks are still transferring. Leaving can interrupt delivery.";
 
   async function copy(kind: "code" | "invite") {
     if (!room) return;
@@ -78,7 +84,7 @@ export default function RoomView({ model, onOpenEditor }: {
   }
 
   function requestLeave(event: MouseEvent<HTMLButtonElement>) {
-    if (model.hasUnfinished) return;
+    if (host || model.hasUnfinished) return;
     event.preventDefault();
     void model.leave();
   }
@@ -106,7 +112,10 @@ export default function RoomView({ model, onOpenEditor }: {
           </div>
           <RecordingClock clock={model.clock} state={takeState} />
           <AlertDialogTrigger asChild>
-            <Button variant="secondary" size="sm" className="leave-button" onClick={requestLeave} title="Leave room" aria-label="Leave"><LogOut size={15} /><span>Leave</span></Button>
+            <Button variant="secondary" size="sm" className="leave-button" onClick={requestLeave} title={leaveLabel} aria-label={leaveLabel}
+              disabled={host && (locked || Boolean(model.pendingAction) || model.endingRoom)}>
+              <LogOut size={15} /><span>{host ? model.endingRoom ? "Ending…" : "End room" : "Leave"}</span>
+            </Button>
           </AlertDialogTrigger>
         </header>
         <div className="room-workspace">
@@ -125,7 +134,7 @@ export default function RoomView({ model, onOpenEditor }: {
                 <div className="record-actions">
                   {takeState === "finished" && model.lastProject && <Button variant="secondary" onClick={onOpenEditor}>Open editor <ArrowRight size={16} /></Button>}
                   {isRecording ? <ActiveRecordingButtons model={model} />
-                    : <Button className="record-button" disabled={locked || savingName || Boolean(local.busy) || !hasSources || hasTransfer} title={!hasSources ? "Enable a camera, mic, or screen to start" : hasTransfer ? "Waiting for guest recordings" : undefined} onClick={() => void model.start(title, self.name)}><span className="record-glyph" />{takeState === "arming" ? "Starting…" : takeState === "finishing" ? "Saving…" : "Record"}</Button>}
+                    : <Button className="record-button" disabled={locked || model.endingRoom || savingName || Boolean(local.busy) || !hasSources || hasTransfer} title={!hasSources ? "Enable a camera, mic, or screen to start" : hasTransfer ? "Waiting for guest recordings" : undefined} onClick={() => void model.start(title, self.name)}><span className="record-glyph" />{takeState === "arming" ? "Starting…" : takeState === "finishing" ? "Saving…" : "Record"}</Button>}
                 </div>
               )}
             </div>
@@ -208,11 +217,11 @@ export default function RoomView({ model, onOpenEditor }: {
         </div>
       </main>
       <AlertDialogContent className="studio-dialog">
-        <AlertDialogTitle>Leave this room?</AlertDialogTitle>
-        <AlertDialogDescription>{isRecording || takeState === "arming" ? "Leaving will stop your current recording." : "Some tracks are still transferring. Leaving can interrupt delivery."}</AlertDialogDescription>
+        <AlertDialogTitle>{host ? "End the room for everyone?" : "Leave this room?"}</AlertDialogTitle>
+        <AlertDialogDescription>{leaveDescription}</AlertDialogDescription>
         <div className="studio-dialog-actions">
           <AlertDialogCancel asChild><Button variant="secondary">Stay in room</Button></AlertDialogCancel>
-          <AlertDialogAction asChild><Button onClick={() => void model.leave()}>Leave room</Button></AlertDialogAction>
+          <AlertDialogAction asChild><Button variant={host ? "destructive" : "default"} onClick={() => void model.leave()}>{leaveLabel}</Button></AlertDialogAction>
         </div>
       </AlertDialogContent>
     </AlertDialog>

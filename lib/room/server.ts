@@ -19,6 +19,7 @@ const MAX_EVENTS = 256;
 const MAX_BODY = 64 * 1024;
 const MAX_EVENT_BYTES = 256 * 1024;
 const ROOM_LIFETIME = 4 * 60 * 60 * 1000;
+const END_NOTICE_LIFETIME = 60_000;
 const PENDING_LIFETIME = 5 * 60 * 1000;
 const GUEST_GRACE = 20 * 60 * 1000;
 const HEARTBEAT_INTERVAL = 15_000;
@@ -161,12 +162,14 @@ function checkedCode(value: unknown) {
 
 async function withRoom(value: unknown, handle: (room: Room, close: () => void, now: number) => Response) {
   const code = checkedCode(value);
+  const handleOpenRoom = (room: Room, close: () => void, now: number) => {
+    if (room.ended) throw new RouteError(404, "The host ended this room.");
+    pruneGuests(room, now);
+    return handle(room, close, now);
+  };
   const shared = sharedRoomStore();
   if (shared) {
-    const result = await shared.change(code, (room, close, now) => {
-      pruneGuests(room, now);
-      return handle(room, close, now);
-    });
+    const result = await shared.change(code, handleOpenRoom);
     if (result) return result;
     throw new RouteError(404, "This room code has expired or does not exist.");
   }
@@ -176,8 +179,7 @@ async function withRoom(value: unknown, handle: (room: Room, close: () => void, 
     state.rooms.delete(code);
     throw new RouteError(404, "This room code has expired or does not exist.");
   }
-  pruneGuests(room, now);
-  return handle(room, () => { state.rooms.delete(code); }, now);
+  return handleOpenRoom(room, () => { state.rooms.delete(code); }, now);
 }
 
 function makeMember(name: string, role: "host" | "guest", now: number): Member {
@@ -291,7 +293,7 @@ export async function enterRoom(request: Request) {
         if (result === "full") break;
         if (result === "collision") continue;
       } else {
-        if (state.rooms.size >= MAX_ROOMS) break;
+        if (state.rooms.size >= MAX_ROOMS && Array.from(state.rooms.values()).filter((room) => !room.ended).length >= MAX_ROOMS) break;
         if (state.rooms.has(code)) continue;
         state.rooms.set(code, room);
       }
@@ -360,6 +362,14 @@ function applyRoomAction(request: Request, room: Room, close: () => void, now: n
     case "rename": {
       member.name = displayName(data.name);
       return respond(snapshot(room, member, now));
+    }
+    case "end": {
+      requireHost(member);
+      room.ended = true;
+      room.hostId = "";
+      room.members.clear();
+      room.expiresAt = Math.min(room.expiresAt, now + END_NOTICE_LIFETIME);
+      return respond({ ok: true });
     }
     case "leave": {
       if (member.role === "host") close();
