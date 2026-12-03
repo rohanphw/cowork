@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
 import { Brand } from "@/components/Brand";
-import { deleteProject, getProject, listProjects, saveProject } from "@/lib/recording";
+import { deleteProject, getProject, listProjects, listTracks, saveProject } from "@/lib/recording";
 import type { EditorCut, EditorTrack } from "@/lib/editor/model";
 import { Lobby } from "./Lobby";
 import RoomView from "./RoomView";
@@ -27,8 +27,11 @@ export default function Studio({ initialMode, initialCode }: { initialMode: Stud
   useEffect(() => {
     if (mode !== "projects" || editorProject || model.roomState !== "idle") return;
     let live = true;
-    void listProjects().then((available) => {
-      if (live) setProjects((available as LocalProject[]).filter((project) => project.owner !== "guest"));
+    void listProjects().then(async (available) => {
+      const projects = available as LocalProject[];
+      const availableHere = await Promise.all(projects.map(async (project) =>
+        project.owner !== "guest" || await listTracks(project.id).then((tracks) => tracks.some((track) => track.chunkCount > 0)).catch(() => false)));
+      if (live) setProjects(projects.filter((_, index) => availableHere[index]));
     }).catch(() => { if (live) setProjects([]); });
     return () => { live = false; };
   }, [mode, editorProject, model.roomState]);

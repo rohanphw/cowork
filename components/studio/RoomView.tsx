@@ -6,6 +6,7 @@ import {
   Monitor, MonitorUp, PictureInPicture2, UserRound, X,
 } from "lucide-react";
 import { Brand } from "@/components/Brand";
+import { RawFilesButton } from "@/components/editor/RawFilesButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -134,10 +135,14 @@ export default function RoomView({ model, onOpenEditor }: {
             })}
             {model.error && <div className="studio-error room-error" role="alert"><span>{model.error}</span><Button variant="bare" type="button" aria-label="Dismiss message" onClick={() => model.setError("")}><X size={16} /></Button></div>}
             {!host && takeState === "finished" && (
-              <div className={`guest-transfer${model.guestStatus === "saved" ? " guest-saved" : ""}`} role="status">
-                {model.guestStatus === "saved" ? <><Check size={16} /> Safe to close. The host received your tracks.</>
-                  : model.guestStatus === "error" || model.guestStatus === "incomplete" ? <><Clapperboard size={16} /> The host received an incomplete take. Saved footage remains in this browser.</>
-                    : <><span className="status-dot" /> Sending tracks to the host. Keep this tab open.</>}
+              <div className={`guest-transfer${model.guestStatus === "saved" ? " guest-saved" : ""}`}>
+                <div className="guest-transfer-status" role="status">
+                  {model.guestStatus === "saved" ? <><Check size={16} /> Safe to close. The host received your tracks.</>
+                    : model.guestStatus === "error" || model.guestStatus === "incomplete" ? <><Clapperboard size={16} /> Upload didn’t finish. Your saved footage is available to download here.</>
+                      : model.guestStatus === "transferring" ? <><span className="status-dot" /> Sending tracks to the host. Keep this tab open.</>
+                        : <><span className="status-dot" /> Waiting for a connection to the host.</>}
+                </div>
+                {model.lastProject && <RawFilesButton projectId={model.lastProject.id} title={model.lastProject.title} pendingTracks={0} />}
               </div>
             )}
           </section>

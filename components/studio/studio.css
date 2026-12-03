@@ -122,7 +122,8 @@
 .room-error { display: flex; justify-content: space-between; gap: 7px; align-items: center; margin-top: 0; }
 .remote-audio { display: contents; }
 .enable-audio { display: inline-flex; gap: 6px; align-items: center; color: var(--cream); background: var(--studio-raised); border: 1px solid var(--control-line); border-radius: 5px; padding: 7px; margin: 0 4px 4px 0; font-size: 12px; }
-.guest-transfer { margin-top: 8px; display: flex; align-items: center; gap: 8px; padding: 10px; background: var(--studio-raised); border: 1px solid var(--line); border-radius: 6px; color: var(--pending); font-size: 13px; }
+.guest-transfer { margin-top: 8px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; background: var(--studio-raised); border: 1px solid var(--line); border-radius: 6px; color: var(--pending); font-size: 13px; }
+.guest-transfer-status { display: flex; align-items: center; gap: 8px; }
 .guest-saved { color: var(--ready); }
 .studio-dialog { padding: 22px; width: min(100%, 390px); background: var(--studio-panel); border: 1px solid var(--control-line); border-radius: 6px; }
 .studio-dialog h2 { margin: 0; font: 650 20px/1.25 var(--font-body); }
