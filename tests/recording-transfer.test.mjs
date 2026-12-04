@@ -136,9 +136,10 @@ test("the host commits a guest receipt before acknowledging delivery", async (t)
     const result = Promise.withResolvers();
     const { connectRecordingChannel } = loadRecordingModule("transfer", {
       listTracks: async () => [],
-      saveGuestReceipt(id, guest) {
-        assert.equal(id, projectId);
-        assert.equal(guest, "guest");
+      saveGuestReceipt(identity) {
+        assert.equal(identity.projectId, projectId);
+        assert.equal(identity.peerId, "guest");
+        assert.equal(identity.hostId, "host");
         writing.resolve();
         return receipt.promise;
       },
@@ -154,9 +155,60 @@ test("the host commits a guest receipt before acknowledging delivery", async (t)
     channel.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ projectId, type: "end", complete: true }) }));
     await writing.promise;
     assert.equal(replies.length, 0);
-    if (commit) receipt.resolve();
+    if (commit) receipt.resolve(true);
     else receipt.reject(new Error("Storage full"));
     await result.promise;
     assert.deepEqual(replies, [commit ? { projectId, type: "ended", complete: true } : { projectId, type: "error" }]);
   });
+});
+
+test("a slow receiver bounds queued bytes and queued messages independently", async (t) => {
+  for (const frame of [new ArrayBuffer(16 * 1024), "{}"]) await t.test(typeof frame, (t) => {
+    const errors = [];
+    const { connectRecordingChannel } = loadRecordingModule("transfer", {
+      subscribeRecordingChanges: () => () => {},
+    }, { TextEncoder, ArrayBuffer });
+    const channel = Object.assign(new EventTarget(), { readyState: "open", send() {} });
+    const binding = connectRecordingChannel({ channel, projectId: "take", localPeerId: "host", remotePeerId: "guest",
+      role: "host", onError: (error) => errors.push(error.message) });
+    t.after(() => binding.dispose());
+    const limit = typeof frame === "string" ? 512 : 256;
+    for (let i = 0; i < limit; i++) channel.dispatchEvent(new MessageEvent("message", { data: frame }));
+    assert.equal(errors.length, 0);
+    channel.dispatchEvent(new MessageEvent("message", { data: frame }));
+    assert.deepEqual(errors, ["Guest recording transfer exceeded the receive buffer limit."]);
+  });
+});
+
+test("recording fragments spanning storage blocks are saved in order to their authenticated owner", async (t) => {
+  const projectId = "take";
+  const id = "242b37d5-a83b-41e3-b109-05e62c7a11e8";
+  const saved = Promise.withResolvers();
+  const { connectRecordingChannel } = loadRecordingModule("transfer", {
+    subscribeRecordingChanges: () => () => {}, openTrack: async () => ({ chunkCount: 0, complete: false }),
+    async writeGuestChunk(owner, trackId, index, data) {
+      assert.deepEqual({ ...owner }, { projectId, hostId: "host", peerId: "guest" });
+      assert.equal(trackId, id);
+      assert.equal(index, 0);
+      saved.resolve(new Uint8Array(await data.arrayBuffer()));
+      return {};
+    },
+  }, { TextEncoder, ArrayBuffer, Uint8Array, Blob });
+  const channel = Object.assign(new EventTarget(), { readyState: "open", send() {} });
+  const binding = connectRecordingChannel({ channel, projectId, role: "host", localPeerId: "host", remotePeerId: "guest", onError: saved.reject });
+  t.after(() => binding.dispose());
+  const emit = (data) => channel.dispatchEvent(new MessageEvent("message", { data }));
+  const control = (data) => emit(JSON.stringify({ projectId, id, ...data }));
+  const original = Uint8Array.from({ length: 85_001 }, (_, i) => i % 251);
+  control({ type: "offer", kind: "camera", label: "Guest", mimeType: "video/webm", offsetMs: 0 });
+  control({ type: "chunk", index: 0, byteLength: original.length, durationMs: 1000 });
+  const tag = new TextEncoder().encode(projectId);
+  for (let start = 0; start < original.length; start += 10_000) {
+    const part = original.subarray(start, start + 10_000);
+    const frame = new Uint8Array(tag.length + part.length);
+    frame.set(tag);
+    frame.set(part, tag.length);
+    emit(frame.buffer);
+  }
+  assert.deepEqual(await saved.promise, original);
 });

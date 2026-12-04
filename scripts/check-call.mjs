@@ -13,9 +13,14 @@ const browser = await chromium.launch({
 });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const hosts = [];
+const policyViolations = [];
 
 async function participant(path, quality = "720p") {
   const page = await browser.newPage({ permissions: ["camera", "microphone"] });
+  await page.exposeFunction("reportPolicyViolation", (violation) => policyViolations.push(violation));
+  await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (event) => {
+    void window.reportPolicyViolation([location.pathname, event.effectiveDirective, event.blockedURI]);
+  }));
   page.on("dialog", (dialog) => dialog.accept());
   await page.addInitScript(({ path, quality }) => {
     localStorage.setItem("cowork.capture-quality", quality);
@@ -202,6 +207,21 @@ async function recordingDigests(page) {
 }
 
 try {
+  if (process.argv.includes("--production")) {
+    const nonces = new Set();
+    for (const path of ["/", "/studio", "/studio", "/projects", "/projects/test", "/missing-page", "/api/missing/document", "/robots-txt"]) {
+      const response = await fetch(new URL(path, origin));
+      const policy = response.headers.get("content-security-policy");
+      const nonce = policy?.match(/script-src 'nonce-([^']+)' 'strict-dynamic'/)?.[1];
+      assert.ok(nonce && !nonces.has(nonce), `Missing or reused script nonce on ${path}`);
+      nonces.add(nonce);
+      assert.doesNotMatch(policy.split("script-src ")[1].split(";")[0], /unsafe-|https?:/);
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+      const scripts = [...(await response.text()).matchAll(/<script\b[^>]*>/gi)];
+      assert.ok(scripts.length && scripts.every(([tag]) => tag.includes(`nonce="${nonce}"`)), path);
+    }
+  }
+
   const { page: host, code } = await createHost("Test host");
   const guest = await participant(mode);
   await guest.route("**/api/rooms", async (route) => {
@@ -414,6 +434,19 @@ try {
     "The re-enabled editor microphone must deliver fresh audio.", 15_000);
   assert.equal(await guest.locator(".participant-tile:not(.participant-self) video").count(), 0);
 
+  for (const kind of ["originals", "video"]) {
+    if (kind === "video") await button(host, "Export").click();
+    const [download] = await Promise.all([
+      host.waitForEvent("download", { timeout: 90_000 }),
+      (kind === "originals" ? button(host, "Download originals") : host.getByRole("button", { name: /^Download (MP4|WebM)$/i })).click(),
+    ]);
+    assert.equal(await download.failure(), null);
+    assert.match(download.suggestedFilename(), kind === "originals" ? /\.zip$/i : /\.(mp4|webm)$/i);
+    const stream = await download.createReadStream();
+    let size = 0;
+    for await (const bytes of stream) size += bytes.length;
+    assert.ok(size > 0);
+  }
   await button(host, "Back to room").click();
   await button(host, "Record").click();
   await guest.locator(".clock-recording").waitFor();
@@ -506,6 +539,7 @@ try {
   await button(solo, "Stop recording").click();
   await solo.getByRole("heading", { name: "Recording incomplete" }).waitFor();
   assert.equal(await solo.getByRole("heading", { name: "Recording saved" }).count(), 0);
+  assert.deepEqual(policyViolations, []);
   console.log(`Passed ${mode} mesh calls, entry retries, stalled media, one-sided ICE restart, pause/stop across host refresh, guest delivery and departure, capture failures, final-save retry, 4K framing bitrate, editor audio and invite checks.`);
 } finally {
   try {

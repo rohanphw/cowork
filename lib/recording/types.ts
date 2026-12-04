@@ -9,6 +9,7 @@ export interface RecordingProject {
   closed: boolean;
   captureIncomplete?: boolean;
   receivedGuestIds?: string[];
+  roomSession?: { code: string; participantId: string };
 }
 
 export interface RecordingTrack {

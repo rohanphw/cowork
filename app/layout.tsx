@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import type { Metadata } from "next";
 import { siteUrl } from "@/lib/site-url";
 import "@fontsource/instrument-serif/latin-400.css";
@@ -12,6 +13,7 @@ export const metadata: Metadata = {
   applicationName: "Cowork",
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  await connection();
   return <html lang="en"><body>{children}</body></html>;
 }

@@ -6,7 +6,7 @@ import {
   readChunk,
   saveGuestReceipt,
   subscribeRecordingChanges,
-  writeChunk,
+  writeGuestChunk,
 } from "./storage";
 import type { RecordingTrack, TrackKind } from "./types";
 
@@ -39,7 +39,7 @@ type WireMessage = Message & { projectId: string };
 interface IncomingChunk {
   header: Extract<Message, { type: "chunk" }>;
   received: number;
-  parts: ArrayBuffer[];
+  blocks: Uint8Array<ArrayBuffer>[];
 }
 
 const FRAME_BYTES = 16 * 1024;
@@ -58,12 +58,15 @@ function natural(number: number): boolean {
  */
 export function connectRecordingChannel(options: TransferOptions) {
   const { channel, projectId, localPeerId, remotePeerId, role, onTrack, onStatus, onError } = options;
+  const guestWrite = { hostId: localPeerId, peerId: remotePeerId, projectId };
   const projectTag = new TextEncoder().encode(projectId);
   const frameSize = FRAME_BYTES - projectTag.byteLength;
   const offered = new Set<string>();
   const progress = new Map<string, { next: number; complete: boolean }>();
   let incoming: IncomingChunk | undefined;
   let receiveQueue = Promise.resolve();
+  let queuedFrames = 0;
+  let queuedBytes = 0;
   let respond: ((message: Message) => void) | undefined;
   let failResponse: ((error: Error) => void) | undefined;
   let releaseBuffer: (() => void) | undefined;
@@ -242,22 +245,31 @@ export function connectRecordingChannel(options: TransferOptions) {
   }
 
   async function receiveAtHost(data: unknown) {
-    if (disposed || failed) return;
+    if (disposed || failed || channel.readyState !== "open") return;
     if (data instanceof ArrayBuffer) {
       const tag = new Uint8Array(data, 0, Math.min(data.byteLength, projectTag.byteLength));
       if (tag.length !== projectTag.byteLength || !tag.every((byte, index) => byte === projectTag[index])) return;
-      const part = data.slice(projectTag.byteLength);
-      if (!incoming || !part.byteLength || data.byteLength > FRAME_BYTES) {
+      if (!incoming || data.byteLength <= projectTag.byteLength || data.byteLength > FRAME_BYTES) {
         throw new Error("An unexpected recording fragment arrived.");
       }
       const chunk = incoming;
-      chunk.received += part.byteLength;
-      if (chunk.received > chunk.header.byteLength) throw new Error("A recording chunk exceeded its declared size.");
-      chunk.parts.push(part);
+      const part = new Uint8Array(data, projectTag.byteLength);
+      if (chunk.received + part.byteLength > chunk.header.byteLength) throw new Error("A recording chunk exceeded its declared size.");
+      // Allocate in proportion to received bytes, with a bounded number of backing arrays.
+      const blockSize = 64 * 1024;
+      for (let start = 0; start < part.length;) {
+        const offset = chunk.received % blockSize;
+        if (offset === 0) chunk.blocks.push(new Uint8Array(Math.min(blockSize, chunk.header.byteLength - chunk.received)));
+        const block = chunk.blocks[chunk.blocks.length - 1];
+        const count = Math.min(part.length - start, block.length - offset);
+        block.set(part.subarray(start, start + count), offset);
+        chunk.received += count;
+        start += count;
+      }
       if (chunk.received < chunk.header.byteLength) return;
       incoming = undefined;
       const { id, index, durationMs } = chunk.header;
-      const track = await writeChunk(id, index, new Blob(chunk.parts), durationMs);
+      const track = await writeGuestChunk(guestWrite, id, index, new Blob(chunk.blocks), durationMs);
       if (disposed || channel.readyState !== "open") return;
       onTrack?.(track);
       send({ type: "saved", id, index });
@@ -280,7 +292,7 @@ export function connectRecordingChannel(options: TransferOptions) {
         ) {
           throw new Error("The sender offered an invalid recording track.");
         }
-        const track = await openTrack({ id, projectId, peerId: remotePeerId, kind, label, mimeType, offsetMs });
+        const track = await openTrack({ id, projectId, peerId: remotePeerId, kind, label, mimeType, offsetMs }, localPeerId);
         offered.add(id);
         send({ type: "position", id, next: track.chunkCount, complete: track.complete });
         break;
@@ -292,14 +304,14 @@ export function connectRecordingChannel(options: TransferOptions) {
         ) {
           throw new Error("The sender offered an invalid recording chunk.");
         }
-        incoming = { header: message, received: 0, parts: [] };
+        incoming = { header: message, received: 0, blocks: [] };
         status("transferring");
         break;
       case "finish": {
         if (!offered.has(message.id) || !natural(message.chunkCount) || !natural(message.durationMs)) {
           throw new Error("The sender ended an unknown recording track.");
         }
-        const track = await finishTrack(message.id, message.chunkCount, message.durationMs);
+        const track = await finishTrack(message.id, message.chunkCount, message.durationMs, guestWrite);
         onTrack?.(track);
         send({ type: "finished", id: message.id });
         break;
@@ -307,9 +319,7 @@ export function connectRecordingChannel(options: TransferOptions) {
       case "end": {
         if (typeof message.complete !== "boolean") throw new Error("The sender ended the recording with an invalid message.");
         peerEnded = true;
-        const tracks = (await listTracks(projectId)).filter((track) => track.peerId === remotePeerId);
-        const complete = message.complete && tracks.every((track) => track.chunkCount > 0 && track.complete);
-        if (complete) await saveGuestReceipt(projectId, remotePeerId);
+        const complete = message.complete && await saveGuestReceipt(guestWrite);
         if (disposed || channel.readyState !== "open") return;
         send({ type: "ended", complete });
         status(complete ? "saved" : "incomplete");
@@ -323,7 +333,18 @@ export function connectRecordingChannel(options: TransferOptions) {
   function onMessage(event: MessageEvent) {
     if (disposed || failed) return;
     if (role === "host") {
-      receiveQueue = receiveQueue.then(() => receiveAtHost(event.data)).catch(fail);
+      const data: unknown = event.data;
+      const bytes = typeof data === "string" ? data.length * 2 : data instanceof ArrayBuffer ? data.byteLength : Infinity;
+      if (bytes > FRAME_BYTES || queuedFrames >= 512 || queuedBytes + bytes > 4 * 1024 * 1024) {
+        fail(new Error("Guest recording transfer exceeded the receive buffer limit."));
+        return;
+      }
+      queuedFrames++;
+      queuedBytes += bytes;
+      receiveQueue = receiveQueue.then(() => receiveAtHost(data)).catch(fail).finally(() => {
+        queuedFrames--;
+        queuedBytes -= bytes;
+      });
     } else {
       try {
         if (typeof event.data !== "string" || event.data.length > 2048) return;

@@ -1,3 +1,4 @@
+export const MAX_PARTICIPANTS = 5;
 export const ROOM_SOURCES = ["camera", "microphone", "screen", "screenAudio"] as const;
 export type RoomSource = (typeof ROOM_SOURCES)[number];
 export type RoomRole = "host" | "guest";

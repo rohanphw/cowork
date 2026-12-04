@@ -26,6 +26,12 @@ export type RoomCommand =
 export type CaptureControl = Extract<RoomCommand, { type: "capture" | "stop" }>;
 export type Session = { credentials: RoomCredentials; projectId?: string; captureIncomplete?: boolean; devices?: Device[]; intent?: CaptureControl; stage?: StudioStage };
 
+export function matchesSavedRoom(project: LocalProject, connection: { role: "host" | "guest"; code: string; participantId: string }) {
+  if (project.owner && project.owner !== connection.role) return false;
+  // For legacy takes the authenticated, browser-saved session is the only binding.
+  return !project.roomSession || (project.roomSession.code === connection.code && project.roomSession.participantId === connection.participantId);
+}
+
 function readSession(value: unknown): Session | undefined {
   if (!value || typeof value !== "object") return;
   const saved = value as Partial<Session>;

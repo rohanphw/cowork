@@ -555,8 +555,13 @@ export class RoomConnection {
       this.syncVisibleTracks(peer);
     };
     pc.ondatachannel = ({ channel }) => {
-      if (!this.closed && this.peers.get(peer.id) === peer && hostPair && channel.label === CHANNEL_LABEL) this.bindChannel(peer, channel);
-      else channel.close();
+      if (this.closed || this.peers.get(peer.id) !== peer || !hostPair || initiator || channel.label !== CHANNEL_LABEL ||
+          !channel.ordered || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null ||
+          peer.channel?.readyState === "open" || peer.channel?.readyState === "connecting") {
+        channel.close();
+        return;
+      }
+      this.bindChannel(peer, channel);
     };
     pc.onconnectionstatechange = () => {
       if (this.peers.get(peer.id) !== peer) return;
@@ -589,7 +594,7 @@ export class RoomConnection {
     peer.channel = channel;
     if (this.role === "guest" && peer.id === this.hostId) {
       channel.addEventListener("message", ({ data }: MessageEvent) => {
-        if (this.peers.get(peer.id) !== peer || peer.channel !== channel || typeof data !== "string" || !data.startsWith('{"type":"capture-control",')) return;
+        if (this.peers.get(peer.id) !== peer || peer.channel !== channel || typeof data !== "string" || data.length > 4096 || !data.startsWith('{"type":"capture-control",')) return;
         try {
           this.callbacks.onControl?.(JSON.parse(data).data);
         } catch (error) {

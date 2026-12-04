@@ -24,10 +24,10 @@ function server(env = {}) {
     setInterval: () => ({ unref() {} }), Date: class extends Date { static now() { return now; } },
     process: { env: { COWORK_TURN_URLS: "turn:relay.example:3478", COWORK_TURN_SECRET: "test-only", ...env } },
   });
-  async function request(body, session) {
+  async function request(body, session, headers = {}) {
     const req = new Request("http://localhost/api/rooms?ice=1", {
       method: body ? "POST" : "GET", body: body && JSON.stringify(body),
-      headers: session ? { Authorization: `Bearer ${session.token}`, "X-Cowork-Connection": String(session.connectionVersion) } : {},
+      headers: { "Content-Type": "application/json", ...(session ? { Authorization: `Bearer ${session.token}`, "X-Cowork-Connection": String(session.connectionVersion) } : {}), ...headers },
     });
     const res = await api.roomRoute(() => !session ? api.enterRoom(req)
       : body ? api.actInRoom(req, session.code) : api.pollRoom(req, session.code));
@@ -44,7 +44,7 @@ test("a lost join response reuses one private membership, even at capacity or af
   assert.equal(first.status, 201);
   assert.equal(first.data.token, retry.data.token);
   const guest = first.data;
-  for (let i = 0; i < 3; i++) assert.equal((await request({ ...join, requestId: randomUUID() })).status, 201);
+  for (let i = 0; i < 7; i++) assert.equal((await request({ ...join, requestId: randomUUID() })).status, 201);
   assert.equal((await request({ ...join, requestId: randomUUID() })).status, 409);
   assert.equal((await request(undefined, guest)).data.iceServers, undefined);
   await request({ action: "approve", id: guest.participantId }, host);
@@ -142,4 +142,117 @@ test("invalid ICE entries do not discard usable STUN or authenticated TURN route
   assert.equal(config.iceConfigInvalid, true);
   assert.deepEqual(config.iceServers.map((s) => s.urls), [["stun:stun.example:3478"], ["turns:relay.example:443?transport=tcp"]]);
   assert.ok(!JSON.stringify(config).includes("test-only"));
+});
+
+test("waiting guests do not reserve seats and admission remains capped across concurrent approvals", async () => {
+  const { request } = server();
+  const { data: host } = await request({ action: "create", name: "Host" });
+  const guests = [];
+  for (let i = 0; i < 6; i++) guests.push((await request({ action: "join", code: host.code, name: "Guest" })).data);
+  const approve = (guest) => request({ action: "approve", id: guest.participantId }, host);
+  const approvals = await Promise.all(guests.slice(1).map(approve));
+  assert.deepEqual(approvals.map((reply) => reply.status).sort(), [200, 200, 200, 200, 409]);
+  const admitted = guests[1 + approvals.findIndex((reply) => reply.status === 200)];
+  assert.equal((await approve(admitted)).status, 200);
+  assert.equal((await approve(guests[0])).status, 409);
+  await request({ action: "leave" }, admitted);
+  assert.equal((await approve(guests[0])).status, 200);
+});
+
+test("waiting requests expire even while the waiting browser polls", async () => {
+  const { request, advance } = server();
+  const { data: host } = await request({ action: "create", name: "Host" });
+  const { data: guest } = await request({ action: "join", code: host.code, name: "Guest" });
+  for (let i = 0; i < 9; i++) {
+    advance(60_000);
+    await request(undefined, host);
+    assert.equal((await request(undefined, guest)).status, 200);
+  }
+  advance(60_000);
+  assert.equal((await request(undefined, host)).data.snapshot.participants.length, 1);
+});
+
+test("TURN credentials are stable per member and expire with the room", async () => {
+  const { request, advance } = server();
+  const { data: host } = await request({ action: "create", name: "Host" });
+  const { data: guest } = await request({ action: "join", name: "Guest", code: host.code });
+  const config = async (session) => (await request(undefined, session)).data.iceServers?.[0];
+  assert.equal(await config(guest), undefined);
+  await request({ action: "approve", id: guest.participantId }, host);
+  const credential = await config(guest);
+  advance(2_000);
+  assert.deepEqual(await config(guest), credential);
+  assert.notEqual((await config(host)).username, credential.username);
+  assert.equal(Number(credential.username.split(":")[0]), Math.ceil(host.snapshot.expiresAt / 1000));
+  await request({ action: "deny", id: guest.participantId }, host);
+  assert.equal((await request(undefined, guest)).status, 403);
+});
+
+test("room mutations require JSON and reject cross-origin browser contexts", async () => {
+  const { request } = server();
+  const create = { action: "create", name: "Host" };
+  assert.equal((await request(create, undefined, { "Content-Type": "text/plain" })).status, 415);
+  for (const site of ["cross-site", "same-site"]) {
+    assert.equal((await request(create, undefined, { "Sec-Fetch-Site": site })).status, 403);
+  }
+  const { data: host } = await request(create, undefined, { "Sec-Fetch-Site": "same-origin" });
+  assert.equal((await request({ action: "end" }, host, { "Sec-Fetch-Site": "cross-site" })).status, 403);
+  assert.equal((await request(undefined, host)).status, 200);
+});
+
+test("signaling budgets are bounded per sender and refill with time", async () => {
+  const { request, advance } = server();
+  const { data: host } = await request({ action: "create", name: "Host" });
+  const action = { action: "control", data: { type: "layout", layout: "grid" } };
+  for (let i = 0; i < 160; i++) assert.equal((await request(action, host)).status, 200);
+  assert.equal((await request(action, host)).status, 429);
+  assert.equal((await request(undefined, host)).status, 200);
+  advance(50);
+  assert.equal((await request(action, host)).status, 200);
+});
+
+test("admission and host privileges are enforced independently of the room interface", async () => {
+  const { request } = server();
+  const { data: host } = await request({ action: "create", name: "Host" });
+  const join = (name) => request({ action: "join", name, code: host.code });
+  const { data: pending } = await join("Waiting");
+  const { data: admitted } = await join("Admitted");
+  await request({ action: "approve", id: admitted.participantId }, host);
+  const waitingView = (await request(undefined, pending)).data;
+  assert.deepEqual(waitingView.snapshot.participants.map((person) => person.id), [pending.participantId]);
+  assert.equal(waitingView.iceServers, undefined);
+  const signal = { action: "signal", to: host.participantId, toVersion: host.connectionVersion, signal: { kind: "restart" } };
+  assert.equal((await request(signal, pending)).status, 403);
+  assert.equal((await request({ ...signal, to: pending.participantId }, admitted)).status, 404);
+  for (const member of [pending, admitted]) {
+    for (const body of [{ action: "approve", id: pending.participantId }, { action: "deny", id: admitted.participantId },
+      { action: "end" }, { action: "control", data: { type: "layout", layout: "grid" } }]) {
+      assert.equal((await request(body, member)).status, 403);
+    }
+  }
+  assert.equal((await request(undefined, host)).data.events.length, 0);
+});
+
+test("shared signaling storage authenticates records and rejects unavailable production configuration", async () => {
+  const env = { VERCEL_ENV: "production" };
+  let storedKey, storedValue;
+  const transport = async (_url, options) => {
+    const [command, script, keyCount, ...args] = JSON.parse(options.body);
+    assert.equal(command, "EVAL");
+    if (script === 'return redis.call("GET", KEYS[1])') return Response.json({ result: storedValue });
+    storedKey = args[0];
+    storedValue = args[keyCount + 2];
+    return Response.json({ result: 1 });
+  };
+  const api = load("shared-store", { process: { env }, require, Buffer, URL, AbortSignal, fetch: transport });
+  assert.throws(() => api.sharedRoomStore(), api.RoomStoreUnavailable);
+  Object.assign(env, { UPSTASH_REDIS_REST_URL: "https://store.example", UPSTASH_REDIS_REST_TOKEN: "fixture", COWORK_ROOM_STORE_KEY: "ab".repeat(32) });
+  const store = api.sharedRoomStore();
+  const now = Date.now();
+  const room = { code: "ROOMTEST", hostId: "host", expiresAt: now + 30_000, members: new Map([["host", { name: "Private member" }]]) };
+  assert.equal(await store.create(room, now, 1), "created");
+  assert.ok(!storedKey.includes(room.code));
+  assert.ok(!Buffer.from(storedValue, "base64url").includes("Private member"));
+  assert.equal(await store.change(room.code, (opened) => opened.members.get("host").name), "Private member");
+  await assert.rejects(store.change("DIFFERENT", () => assert.fail("Mismatched record key")), api.RoomStoreUnavailable);
 });

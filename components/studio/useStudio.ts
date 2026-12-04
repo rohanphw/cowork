@@ -4,10 +4,10 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   connectRecordingChannel, createRecorder, getProject, listTracks, saveProject, type TransferStatus,
 } from "@/lib/recording";
-import { finishTrack } from "@/lib/recording/storage";
+import { createProject, finishTrack } from "@/lib/recording/storage";
 import { canRetryRoomRequest, RoomConnection, roomSessionExpired, type PeerMediaState } from "@/lib/room/client";
 import { normalizeRoomCode, ROOM_SOURCES, type RoomSnapshot } from "@/lib/room/protocol";
-import { getGuestSession, getSession, readCommand, removeGuestSession, saveGuestSession, setSession, type CaptureControl, type CaptureTiming, type Layout, type LocalProject, type RoomCommand, type StudioStage, type Session } from "./session";
+import { getGuestSession, getSession, matchesSavedRoom, readCommand, removeGuestSession, saveGuestSession, setSession, type CaptureControl, type CaptureTiming, type Layout, type LocalProject, type RoomCommand, type StudioStage, type Session } from "./session";
 import { useLocalSources, type Device, type Sources } from "./useLocalSources";
 
 type RemoteSources = Record<string, Sources>;
@@ -196,23 +196,18 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       durationMs: 0,
       closed: false,
       capture: command.capture,
+      roomSession: current ? { code: current.code, participantId: current.participantId } : undefined,
       owner: current?.role ?? "host",
       cuts: current?.role === "host" ? [{ timeMs: 0, ...stageRef.current }] : undefined,
       guestIds: current?.role === "host"
         ? current.snapshot.participants.filter((member) => member.role === "guest" && member.status === "approved").map(({ id }) => id)
         : undefined,
     };
+    await createProject(project);
+    if (!mounted.current || activeRoom.current !== current) return;
     captureLabel.current = label;
     attachProject(project, current);
     setExpected(project.guestIds ?? []);
-    try {
-      await saveProject(project);
-    } catch (cause) {
-      activeProject.current = null;
-      resetBindings();
-      if (current) persistSession(current);
-      throw cause;
-    }
     if (activeProject.current === project && !project.closed && !pendingSave.current && !finishing.current && !recorder.current && !startTimer.current) scheduleRecorder(project, current);
   }
 
@@ -321,6 +316,8 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   }
 
   function callbacks(label = ""): Parameters<typeof RoomConnection.create>[1] {
+    let controls = Promise.resolve();
+    let queuedControls = 0;
     return {
       onRoom(next) {
         setSnapshot(next);
@@ -388,11 +385,20 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         const command = readCommand(data);
         const current = activeRoom.current;
         if (!command || !current || current.role !== "guest") return;
-        if (command.type === "layout") rememberStage(command.layout, command.focusPeerId, command.hideNames);
-        else if (command.type === "start") {
-          const name = current.snapshot.participants.find(({ id }) => id === current.participantId)?.name ?? (label || "Guest");
-          void startTake(current, command, name).catch((cause) => setError(cause instanceof Error ? cause.message : "Couldn’t start the local take."));
-        } else scheduleControl(command, current);
+        if (queuedControls >= 32) {
+          setError("Too many recording controls arrived. Reopen the invite to resynchronize.");
+          return;
+        }
+        queuedControls++;
+        controls = controls.then(async () => {
+          if (activeRoom.current !== current) return;
+          if (command.type === "layout") rememberStage(command.layout, command.focusPeerId, command.hideNames);
+          else if (command.type === "start") {
+            const name = current.snapshot.participants.find(({ id }) => id === current.participantId)?.name ?? (label || "Guest");
+            await startTake(current, command, name);
+          } else scheduleControl(command, current);
+        }).catch((cause) => setError(cause instanceof Error ? cause.message : "Couldn’t update the local take."))
+          .finally(() => { queuedControls--; });
       },
       onError(cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -498,6 +504,10 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     if (!mounted.current) return;
     const connection = await RoomConnection.resume(saved.credentials, callbacks(name));
     if (!mounted.current) { connection.close(); return; }
+    if (project && !matchesSavedRoom(project, connection)) {
+      connection.close();
+      throw new Error("This saved take belongs to a different room session.");
+    }
     adopt(connection);
     // Preserve the intended devices while recovery or a permission prompt is pending.
     const stopping = connection.role === "host" && saved.intent?.type === "stop" && saved.intent.id === project?.id;

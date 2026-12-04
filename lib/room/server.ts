@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import {
+  MAX_PARTICIPANTS,
   normalizeRoomCode,
   ROOM_SOURCES,
   type RoomEvent,
@@ -14,7 +15,7 @@ import { RoomStoreUnavailable, sharedRoomStore, type RoomMember as Member, type 
 
 const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const MAX_ROOMS = 200;
-const MAX_PARTICIPANTS = 5;
+const MAX_PENDING_REQUESTS = 8;
 const MAX_EVENTS = 256;
 const MAX_BODY = 64 * 1024;
 const MAX_EVENT_BYTES = 256 * 1024;
@@ -122,8 +123,13 @@ function cleanup(now: number) {
 function pruneGuests(room: Room, now: number) {
   for (const [id, member] of room.members) {
     if (member.role === "host") continue;
-    const grace = member.status === "pending" ? PENDING_LIFETIME : GUEST_GRACE;
-    if (now - member.lastSeenAt > grace) room.members.delete(id);
+    if (member.status === "pending") {
+      // Existing waiting-room records predate the absolute deadline.
+      member.pendingUntil ??= member.lastSeenAt + 2 * PENDING_LIFETIME;
+      if (now >= member.pendingUntil || now - member.lastSeenAt > PENDING_LIFETIME) room.members.delete(id);
+    } else if (now - member.lastSeenAt > GUEST_GRACE) {
+      room.members.delete(id);
+    }
   }
 }
 
@@ -193,6 +199,7 @@ function makeMember(name: string, role: "host" | "guest", now: number): Member {
     sources: [],
     token: randomBytes(32).toString("hex"),
     lastSeenAt: now,
+    ...(role === "guest" && { pendingUntil: now + 2 * PENDING_LIFETIME }),
     events: [],
     nextEventId: 1,
   };
@@ -234,9 +241,13 @@ function session(room: Room, member: Member, now: number): RoomSession {
   };
 }
 
-function requireMember(request: Request, room: Room) {
+function memberToken(request: Request) {
   const token = request.headers.get("Authorization")?.match(/^Bearer ([0-9a-f]+)$/)?.[1];
   if (!token || !TOKEN_PATTERN.test(token)) throw new RouteError(401, "A room invitation is required.");
+  return token;
+}
+
+function requireMember(token: string, room: Room) {
   const member = [...room.members.values()].find((candidate) => candidate.token === token);
   if (!member) throw new RouteError(403, "You no longer have access to this room.");
   return member;
@@ -250,6 +261,15 @@ function requireVersion(request: Request, member: Member) {
 
 function requireHost(member: Member) {
   if (member.role !== "host") throw new RouteError(403, "Only the host can do that.");
+}
+
+// Limits forwarded work per member while allowing an initial burst of ICE candidates for all four peers.
+function chargeSignaling(member: Member, now: number, bytes: number) {
+  const cost = 1 + Math.floor(bytes / 4096);
+  const bucket = member.signalingBudget;
+  const available = bucket ? Math.min(160, bucket.remaining + Math.max(0, now - bucket.at) / 50) : 160;
+  if (available < cost) throw new RouteError(429, "Too many room messages. Try again shortly.");
+  member.signalingBudget = { remaining: available - cost, at: now };
 }
 
 function enqueue(member: Member, event: Omit<Extract<RoomEvent, { kind: "control" }>, "id"> | Omit<Extract<RoomEvent, { kind: "signal" }>, "id">) {
@@ -277,7 +297,7 @@ function iceUrls(raw: string | undefined, relay: boolean) {
   return { urls, invalid };
 }
 
-function iceServers() {
+function iceServers(room: Room, member: Member) {
   const servers: RTCIceServer[] = [];
   const stun = iceUrls(process.env.COWORK_STUN_URLS, false);
   if (stun.urls.length) servers.push({ urls: stun.urls });
@@ -285,7 +305,7 @@ function iceServers() {
   const turnUrls = turn.urls;
   const secret = process.env.COWORK_TURN_SECRET;
   if (turnUrls?.length && secret) {
-    const username = `${Math.floor((Date.now() + ROOM_LIFETIME + JOIN_WINDOW) / 1000)}:${randomUUID()}`;
+    const username = `${Math.ceil(room.expiresAt / 1000)}:${member.id}`;
     const credential = createHmac("sha1", secret).update(username).digest("base64");
     servers.push({ urls: turnUrls, username, credential });
   }
@@ -307,7 +327,16 @@ function replayCreation(room: Room, requestId: string, now: number) {
   return respond(session(room, host, now));
 }
 
+function requireJsonRequest(request: Request) {
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (site === "same-site" || site === "cross-site") throw new RouteError(403, "Room requests must come from this origin.");
+  if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new RouteError(415, "Room requests require application/json.");
+  }
+}
+
 export async function enterRoom(request: Request) {
+  requireJsonRequest(request);
   const shared = sharedRoomStore();
   if (!shared) cleanup(Date.now());
   await limitRoomEntry(request, Date.now());
@@ -365,8 +394,8 @@ export async function enterRoom(request: Request) {
         }
       }
       requireAcceptingGuests(room, now);
-      if (room.members.size >= MAX_PARTICIPANTS) {
-        throw new RouteError(409, "This room already has four guests or requests to join.");
+      if ([...room.members.values()].filter((entry) => entry.status === "pending").length >= MAX_PENDING_REQUESTS) {
+        throw new RouteError(409, "The waiting list is full. Try again after the host reviews the requests.");
       }
       const guest = makeMember(name, "guest", now);
       guest.joinRequestId = requestId;
@@ -379,10 +408,11 @@ export async function enterRoom(request: Request) {
 }
 
 export function pollRoom(request: Request, code: string) {
+  const token = memberToken(request);
   const params = new URL(request.url).searchParams;
   const after = Number(params.get("after") ?? "0");
   return withRoom(code, (room, _close, now) => {
-    const member = requireMember(request, room);
+    const member = requireMember(token, room);
     requireVersion(request, member);
     if (member.status === "pending" && hostAbsentFor(room, now) >= PENDING_LIFETIME) {
       room.members.delete(member.id);
@@ -400,18 +430,20 @@ export function pollRoom(request: Request, code: string) {
     }
     if (firstEvent && firstEvent.id <= after) member.events = member.events.filter((event) => event.id > after);
     const result: RoomPoll = { snapshot: snapshot(room, member, now), events: member.events };
-    if (params.get("ice") === "1" && member.status === "approved") Object.assign(result, iceServers());
+    if (params.get("ice") === "1" && member.status === "approved") Object.assign(result, iceServers(room, member));
     return respond(result);
   });
 }
 
 export async function actInRoom(request: Request, code: string) {
+  requireJsonRequest(request);
+  const token = memberToken(request);
   const data = await readObject(request);
-  return withRoom(code, (room, close, now) => applyRoomAction(request, room, close, now, data));
+  return withRoom(code, (room, close, now) => applyRoomAction(request, token, room, close, now, data));
 }
 
-function applyRoomAction(request: Request, room: Room, close: () => void, now: number, data: Record<string, unknown>) {
-  const member = requireMember(request, room);
+function applyRoomAction(request: Request, token: string, room: Room, close: () => void, now: number, data: Record<string, unknown>) {
+  const member = requireMember(token, room);
 
   if (data.action === "resume") {
     if (member.status === "pending") requireAcceptingGuests(room, now);
@@ -460,8 +492,13 @@ function applyRoomAction(request: Request, room: Room, close: () => void, now: n
       const target = typeof data.id === "string" ? room.members.get(data.id) : undefined;
       if (!target && data.action === "deny") return respond({ ok: true });
       if (!target || target.role !== "guest") throw new RouteError(404, "That guest has left the room.");
-      if (data.action === "approve") target.status = "approved";
-      else {
+      if (data.action === "approve") {
+        if (target.status === "pending" && [...room.members.values()].filter((entry) => entry.status === "approved").length >= MAX_PARTICIPANTS) {
+          throw new RouteError(409, "Four guests are already in the room. A seat must open before you can approve another guest.");
+        }
+        target.status = "approved";
+        delete target.pendingUntil;
+      } else {
         if (target.joinRequestId) {
           room.deniedJoins = [...(room.deniedJoins ?? []).filter((entry) => entry.until > now),
             { id: target.joinRequestId, until: now + PENDING_LIFETIME }].slice(-MAX_EVENTS);
@@ -499,6 +536,7 @@ function applyRoomAction(request: Request, room: Room, close: () => void, now: n
         throw new RouteError(409, "That participant has reconnected.");
       }
       const signal = validateSignal(data.signal);
+      chargeSignaling(member, now, Buffer.byteLength(JSON.stringify(signal)));
       enqueue(target, { kind: "signal", from: member.id, fromVersion: member.connectionVersion, signal });
       return respond({ ok: true });
     }
@@ -507,6 +545,7 @@ function applyRoomAction(request: Request, room: Room, close: () => void, now: n
       if (!data.data || typeof data.data !== "object" || JSON.stringify(data.data).length > 4096) {
         throw new RouteError(400, "Invalid studio control message.");
       }
+      chargeSignaling(member, now, Buffer.byteLength(JSON.stringify(data.data)));
       for (const target of room.members.values()) {
         if (target !== member && target.status === "approved") {
           enqueue(target, { kind: "control", from: member.id, data: data.data });

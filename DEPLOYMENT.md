@@ -41,9 +41,19 @@ Cowork connects directly when possible. Networks that block direct WebRTC need a
 
 For an existing coturn server, enable `use-auth-secret`, configure its `realm`, and set `static-auth-secret` to the same high-entropy secret as `COWORK_TURN_SECRET`. Use its public DNS name in `COWORK_TURN_URLS`. Include a UDP endpoint and a TLS-over-TCP endpoint with a trusted certificate. TCP port 443 can help on networks that restrict outbound ports if your relay listens there. Open the configured listener ports and relay UDP port range, and configure the public address mapping if the relay runs behind NAT. See the [coturn configuration reference](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf).
 
+Public room creation lets visitors obtain relay access for their own calls. Each admitted participant receives one relay identity with the room’s original expiry. Closing the room or removing someone prevents further signaling access. Previously issued TURN credentials can still be used until expiry. On the relay, set per-user and total allocation quotas and a bandwidth budget. Restrict relay egress to public peers, including blocking loopback, private, link-local, multicast and infrastructure addresses on both IP families. [coturn configuration reference](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
+
+### Room and recording limits
+
+A room supports one host and four approved guests. Up to eight additional requests can wait for approval. Waiting requests expire after ten minutes or five minutes offline.
+
+The host accepts up to 16 GiB and 128 tracks per guest per take, with a combined limit of 32 GiB and 512 guest tracks. A reconnect uses the same budget. The host declines a guest write if it would leave less than 256 MiB of estimated storage available for local capture. If a transfer stops at a limit, the guest can download their originals from **My projects**. Browser quotas and available disk space can change during a recording.
+
+HTML pages use a fresh script nonce on every response. A self-hosted reverse proxy must preserve the Content Security Policy header and honor the HTML response’s cache controls.
+
 ### Local call check
 
-With a disposable local app server running, use `npm run check:call` to exercise three-person calls, lost entry responses, interrupted camera media, one-sided ICE recovery, and host refresh during recording controls. Add `-- --full-room` to fill all five seats and verify all twenty directed media paths. The check also exercises screen sharing with audio, compares guest camera and microphone recording hashes on both devices and checks live audio in the editor. Set `COWORK_TEST_ORIGIN` if the local server uses a port other than 3000. Install desktop Chrome or point `CHROME_BIN` at Chromium.
+With a disposable local app server running, use `npm run check:call` to exercise three-person calls, lost entry responses, interrupted camera media, one-sided ICE recovery, and host refresh during recording controls. Against a local production build, add `-- --production` to check script nonces and document cache headers. The flow also downloads originals and an edited video under the browser policy. Add `-- --full-room` to fill all five seats and verify all twenty directed media paths. The check also exercises screen sharing with audio, compares guest camera and microphone recording hashes on both devices and checks live audio in the editor. Set `COWORK_TEST_ORIGIN` if the local server uses a port other than 3000. Install desktop Chrome or point `CHROME_BIN` at Chromium.
 
 Set the relay variables on that server and run `npm run check:call -- --relay` to force both participants through TURN. The check verifies the selected relay candidates, received audio packets, decoded video frames, and guest recording delivery. Test each advertised transport separately by giving the local server one relay URL at a time. Then verify the deployed call on separate networks.
 

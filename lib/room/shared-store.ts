@@ -4,6 +4,8 @@ import type { RoomEvent, RoomParticipant } from "./protocol";
 export type RoomMember = RoomParticipant & {
   token: string;
   lastSeenAt: number;
+  pendingUntil?: number;
+  signalingBudget?: { remaining: number; at: number };
   lastResyncId?: string;
   joinRequestId?: string;
   createRequestId?: string;

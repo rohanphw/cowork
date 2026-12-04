@@ -5,6 +5,7 @@ import {
   ArrowRight, Check, Clapperboard, Copy, EyeOff, LayoutGrid, LockKeyhole, LogOut, Maximize, Mic, MicOff,
   Monitor, MonitorUp, PictureInPicture2, UserRound, X,
 } from "lucide-react";
+import { MAX_PARTICIPANTS } from "@/lib/room/protocol";
 import { Brand } from "@/components/Brand";
 import { RawFilesButton } from "@/components/editor/RawFilesButton";
 import { Button } from "@/components/ui/button";
@@ -168,7 +169,7 @@ export default function RoomView({ model, onOpenEditor }: {
               <Button variant="secondary" size="sm" className="invite-button" onClick={() => void copy("invite")}>{copied === "invite" ? <Check size={14} /> : <Copy size={14} />}{copied === "invite" ? "Invite copied" : "Copy invite link"}</Button>
             </section>
             <section className="side-section">
-              <h2>In the room <span className="side-count">{approved.length}/5</span></h2>
+              <h2>In the room <span className="side-count">{approved.length}/{MAX_PARTICIPANTS}</span></h2>
               <ul className="participant-list">
                 {approved.map((participant) => {
                   const state = model.peerStates[participant.id] ?? "connecting";
@@ -200,8 +201,9 @@ export default function RoomView({ model, onOpenEditor }: {
             {host && requests.length > 0 && (
               <section className="side-section requests-section">
                 <h2>Join requests <span className="side-count">{requests.length}</span></h2>
+                {approved.length >= MAX_PARTICIPANTS && <p>All seats are occupied. You can approve a request when a guest leaves.</p>}
                 {requests.map((participant) => (
-                  <div className="join-request" key={participant.id}><strong>{participant.name}</strong><Button variant="bare" type="button" title="Decline" aria-label={`Decline ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={15} /></Button><Button variant="bare" type="button" title="Approve" aria-label={`Approve ${participant.name}`} onClick={() => void model.moderate(participant.id, true)}><Check size={16} /></Button></div>
+                  <div className="join-request" key={participant.id}><strong>{participant.name}</strong><Button variant="bare" type="button" title="Decline" aria-label={`Decline ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={15} /></Button><Button variant="bare" type="button" title="Approve" disabled={approved.length >= MAX_PARTICIPANTS} aria-label={`Approve ${participant.name}`} onClick={() => void model.moderate(participant.id, true)}><Check size={16} /></Button></div>
                 ))}
               </section>
             )}
