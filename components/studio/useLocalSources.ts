@@ -142,7 +142,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
       if (requestGeneration !== generation.current) return;
       publish({ ...live.current });
       if (results.some(({ status }) => status === "rejected")) {
-        onError("A source kept its available resolution. Check the size shown next to Capture quality.");
+        onError("A source kept its available resolution. Open the resolution menu to see the current size.");
       }
     } finally {
       if (requestGeneration === generation.current) {
@@ -165,15 +165,20 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
     const requestGeneration = generation.current;
     const screenRequest = screenGeneration.current;
     const cancelled = () => requestGeneration !== generation.current || (device === "screen" && screenRequest !== screenGeneration.current);
+    // Negotiate 4K on the live track, just as we do when switching back to 4K.
+    const negotiateCamera = device === "camera" && (quality.id === "2160p" || quality.id === "auto");
+    const initialCamera = negotiateCamera
+      ? { frameRate: { ideal: 30 }, resizeMode: { ideal: "none" } }
+      : videoConstraints(quality, "camera");
     setBusy(device);
     try {
       const stream = device === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: true })
         : await navigator.mediaDevices.getUserMedia({
-          video: device === "camera" ? videoConstraints(quality, "camera") : false,
+          video: device === "camera" ? initialCamera : false,
           audio: device === "microphone" ? { echoCancellation: true, noiseSuppression: true } : false,
         }).catch((cause: unknown) => {
-          if (device !== "camera" || quality.id === "auto" || requestGeneration !== generation.current
+          if (device !== "camera" || negotiateCamera || requestGeneration !== generation.current
             || !(cause instanceof Error) || cause.name !== "OverconstrainedError") throw cause;
           return navigator.mediaDevices.getUserMedia({ video: videoConstraints(captureProfiles[0], "camera"), audio: false });
         });
@@ -186,9 +191,15 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
         stream.getTracks().forEach((source) => source.stop());
         throw new Error("The selected device supplied no track.");
       }
-      if (device === "screen" && quality.id !== "auto") {
-        await track.applyConstraints(videoConstraints(quality, "screen", track)).catch(() => {
-          if (!cancelled()) onError("The shared screen kept its available resolution.");
+      if (negotiateCamera || (device === "screen" && quality.id !== "auto")) {
+        await track.applyConstraints(videoConstraints(quality, device, track)).catch(async (cause: unknown) => {
+          if (cancelled()) return;
+          if (device === "camera" && quality.id === "2160p" && cause instanceof Error && cause.name === "OverconstrainedError") {
+            await track.applyConstraints(videoConstraints(captureProfiles[0], device, track)).catch(() => {});
+          }
+          if (!cancelled()) onError(device === "camera"
+            ? "The camera kept its available resolution. Open the resolution menu to see the current size."
+            : "The shared screen kept its available resolution.");
         });
         if (cancelled()) {
           stream.getTracks().forEach((source) => source.stop());

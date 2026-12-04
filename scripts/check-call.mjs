@@ -63,14 +63,19 @@ async function createHost(name) {
   assert.equal(session.code, created.code);
   assert.equal(session.participantId, created.participantId);
   hosts.push({ page, session });
-  const people = button(page, "People and room controls");
-  await people.waitFor();
-  assert.equal(await people.getAttribute("aria-expanded"), "false");
-  const stage = page.locator(".room-main");
-  const wide = await stage.boundingBox();
-  await people.click();
+  const controls = button(page, "Room Controls");
+  await controls.waitFor();
+  assert.equal(await controls.getAttribute("aria-expanded"), "true");
+  const stage = page.locator(".room-stage");
+  const openStage = await stage.boundingBox();
+  const sidebar = await page.locator("#room-controls").boundingBox();
+  assert.ok(Math.abs(sidebar.height - openStage.height) <= 1);
+  await button(page, "Close sidebar").click();
+  assert.equal(await controls.getAttribute("aria-expanded"), "false");
+  await page.locator("#room-controls").waitFor({ state: "hidden" });
+  assert.ok((await stage.boundingBox()).width > openStage.width);
+  await controls.click();
   const code = await page.locator(".room-code code").innerText();
-  assert.ok((await stage.boundingBox()).width < wide.width);
   return { page, code };
 }
 
@@ -80,7 +85,7 @@ async function admit(host, guest, code, name) {
   await button(guest, "Request to join").click();
   await button(host, `Approve ${name}`).click();
   await button(guest, "Enable camera").waitFor();
-  assert.equal(await button(guest, "People and room controls").getAttribute("aria-expanded"), "false");
+  assert.equal(await button(guest, "Room Controls").getAttribute("aria-expanded"), "true");
 }
 
 async function enableDevices(page) {
@@ -359,13 +364,25 @@ try {
 
   const blocked = await participant("blocked");
   await admit(host, blocked, code, "Blocked guest");
-  await button(blocked, "People and room controls").click();
   await blocked.getByText(/Call unavailable/).first().waitFor({ timeout: 30_000 });
   assert.equal(await blocked.locator(".participant-tile:not(.participant-self) video, audio").count(), 0);
   await button(host, "Remove Blocked guest").click();
   await host.waitForFunction(() => document.querySelector(".side-count")?.textContent === "2/5");
 
+  const countdown = host.getByRole("combobox", { name: "Recording countdown" });
+  assert.match(await countdown.innerText(), /3 seconds/);
+  await countdown.click();
+  await host.getByRole("option", { name: "5 seconds" }).click();
+  const requestedAt = Date.now();
   await button(host, "Record").click();
+  assert.equal(await host.locator(".recording-countdown strong").innerText(), "5");
+  await Promise.all([host, guest].map(async (page) => {
+    await page.locator(".recording-countdown strong", { hasText: "1" }).waitFor();
+    assert.equal(await page.locator(".room-clock time").innerText(), "00:00:00");
+    await page.locator(".clock-recording").waitFor();
+    assert.ok(Date.now() - requestedAt >= 4_900, "Capture began before the five-second countdown finished.");
+    assert.equal(await page.locator(".recording-countdown").count(), 0);
+  }));
   await button(host, "Stop recording").waitFor();
   await guest.waitForFunction(() => {
     const clock = document.querySelector(".clock-recording time")?.textContent;
@@ -446,10 +463,35 @@ try {
   await button(host, "Mute call microphone").waitFor();
   await guest.waitForFunction(() => !document.querySelector(".room-shared video"));
   await Promise.all([verifyMedia(host), verifyMedia(guest)]);
-  const fold = host.getByRole("button", { name: /Live call/ });
-  await fold.click();
-  assert.equal(await host.locator("#editor-cameras").isVisible(), false);
-  await fold.click();
+  const panel = host.getByRole("complementary", { name: "Live call" });
+  const grip = host.getByRole("button", { name: /^Move call panel/ });
+  const handle = await grip.boundingBox();
+  const initial = await panel.boundingBox();
+  await host.mouse.move(handle.x + 10, handle.y + 10);
+  await host.mouse.down();
+  await host.mouse.move(handle.x + 190, handle.y + 90, { steps: 6 });
+  await host.mouse.up();
+  const moved = await panel.boundingBox();
+  assert.ok(moved.x - initial.x > 170 && moved.y - initial.y > 70);
+  await button(host, "Hide call panel").click();
+  const tab = host.getByRole("button", { name: /^Show call panel/ });
+  assert.equal((await tab.boundingBox()).x, 0);
+  assert.ok(await tab.evaluate((el) => el === document.activeElement));
+  await host.locator("#editor-call-panel").waitFor({ state: "hidden" });
+  assert.ok(await host.evaluate(() => window.roomAudio === document.querySelector("audio") && !window.roomAudio.paused));
+  const edge = await tab.boundingBox();
+  await host.mouse.move(edge.x + 12, edge.y + 12);
+  await host.mouse.down();
+  await host.mouse.move(edge.x + 72, edge.y + 62, { steps: 6 });
+  await host.mouse.up();
+  assert.equal((await tab.boundingBox()).x, 0);
+  assert.ok(Math.abs((await tab.boundingBox()).y - edge.y - 50) < 1);
+  await tab.click();
+  await host.waitForFunction(({ x, y }) => {
+    const rect = document.querySelector("#editor-call-panel").getBoundingClientRect();
+    return Math.abs(rect.x - x) < 1 && Math.abs(rect.y - y) < 1;
+  }, { x: moved.x, y: moved.y + 50 });
+  assert.equal(await host.locator("#editor-cameras video").count(), 2);
   await button(host, "Turn call camera off").click();
   await guest.waitForFunction(() => !document.querySelector(".participant-tile:not(.participant-self) video"));
   await button(host, "Enable call camera").click();
@@ -488,7 +530,7 @@ try {
     if (kind === "video") await button(host, "Export").click();
     const [download] = await Promise.all([
       host.waitForEvent("download", { timeout: 90_000 }),
-      (kind === "originals" ? button(host, "Download originals") : host.getByRole("button", { name: /^Download (MP4|WebM)$/i })).click(),
+      (kind === "originals" ? button(host, "Download raw files") : host.getByRole("button", { name: /^Download (MP4|WebM)$/i })).click(),
     ]);
     assert.equal(await download.failure(), null);
     assert.match(download.suggestedFilename(), kind === "originals" ? /\.zip$/i : /\.(mp4|webm)$/i);
@@ -497,7 +539,7 @@ try {
     for await (const bytes of stream) size += bytes.length;
     assert.ok(size > 0);
   }
-  for (const task of ["Preparing local tracks", "Packaging originals", "Exporting video"]) {
+  for (const task of ["Preparing local tracks", "Packaging raw files", "Exporting video"]) {
     assert.ok(await host.evaluate((name) => window.observedProgress.includes(name), task), `Missing progress toast: ${task}`);
   }
   await host.locator('#operation-progress [role="progressbar"]').waitFor({ state: "detached" });
@@ -553,6 +595,11 @@ try {
   await solo.addInitScript(() => localStorage.setItem("cowork.camera-framing", JSON.stringify({ zoom: 1, x: 0, y: 0, mirror: false })));
   await solo.goto(new URL("/studio?mode=solo", origin).href);
   await solo.evaluate(() => {
+    const acquire = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (constraints) => {
+      if (constraints.video) window.initialCameraConstraints = constraints.video;
+      return acquire(constraints);
+    };
     const Recorder = window.MediaRecorder;
     window.cameraRates = [];
     window.cameraChunks = [];
@@ -570,6 +617,23 @@ try {
     };
   });
   await button(solo, "Enable camera").click();
+  await button(solo, "Turn camera off").waitFor();
+  const cameraMode = () => solo.evaluate(() => {
+    const track = document.querySelector(".solo-stage video").srcObject.getVideoTracks()[0];
+    const { width, height } = track.getSettings();
+    return { id: track.id, width, height, target: track.getConstraints().width?.ideal };
+  });
+  const coldMode = await cameraMode();
+  assert.equal(await solo.evaluate(() => window.initialCameraConstraints.width), undefined,
+    "Open the native camera before negotiating 4K.");
+  assert.equal(coldMode.target, 3840);
+  const quality = solo.getByRole("combobox", { name: "Capture quality" });
+  for (const label of ["1080p", "4K (2160p)"]) {
+    await quality.click();
+    await solo.getByRole("option", { name: label, exact: true }).click();
+    await solo.waitForFunction(() => !document.querySelector('[aria-label="Capture quality"]').disabled);
+  }
+  assert.deepEqual(await cameraMode(), coldMode, "Cold-start 4K must match switching back to 4K on the same camera.");
   await button(solo, "Record").click();
   await solo.waitForFunction(() => document.querySelector(".clock-recording time")?.textContent === "00:00:01");
   await button(solo, "Camera framing").click();

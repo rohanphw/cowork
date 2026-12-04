@@ -58,7 +58,7 @@ export function RawFilesButton({ projectId, title, pendingTracks, disabled }: {
       }
       setNotice({ text: pendingTracks ? "Download started with the sources available here." : "Download started." });
     } catch (error) {
-      if (!controller.signal.aborted) setNotice({ text: error instanceof Error ? error.message : "Couldn’t package the originals.", error: true });
+      if (!controller.signal.aborted) setNotice({ text: error instanceof Error ? error.message : "Couldn’t package the raw files.", error: true });
     } finally {
       if (operation.current === controller) {
         operation.current = null;
@@ -70,11 +70,11 @@ export function RawFilesButton({ projectId, title, pendingTracks, disabled }: {
   return (
     <div className={styles.rawFiles}>
       <Button variant="outline" size="sm" disabled={disabled || progress !== null} onClick={() => void download()}
-        aria-label="Download originals" title="Download named source recordings, filemap.md, and AGENTS.md">
-        <Archive size={16} aria-hidden="true" /><span className={styles.label}>Download originals</span>
+        aria-label="Download raw files" title="Download named source recordings, filemap.md, and AGENTS.md">
+        <Archive size={16} aria-hidden="true" /><span className={styles.label}>Download raw files</span>
       </Button>
       {progress !== null && (
-        <ProgressToast title="Packaging originals" detail={`${progress}%`} value={progress}
+        <ProgressToast title="Packaging raw files" detail={`${progress}%`} value={progress}
           cancel={{ label: "Cancel download", run: () => operation.current?.abort() }} />
       )}
       {notice && (

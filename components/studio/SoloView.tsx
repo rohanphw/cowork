@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MediaTrack } from "./MediaTrack";
-import { ActiveRecordingButtons, DeviceControls, RecordingClock } from "./CaptureControls";
+import { ActiveRecordingButtons, CountdownSetting, DeviceControls, RecordingClock, RecordingCountdown } from "./CaptureControls";
 import type { StudioModel } from "./useStudio";
 
 export function SoloView({ model, onExit }: { model: StudioModel; onExit: () => void }) {
@@ -32,8 +32,10 @@ export function SoloView({ model, onExit }: { model: StudioModel; onExit: () => 
         <div className="solo-title-row">
           <Label htmlFor="solo-title">Project title</Label>
           <Input id="solo-title" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} readOnly={taking} />
+          <CountdownSetting model={model} />
         </div>
         <div className={`room-stage solo-stage ${screen && camera ? "stage-pip" : "stage-focus"}`}>
+          {arming && <RecordingCountdown key={model.clock.at} startsAt={model.clock.at} />}
           {screen ? <div className="room-shared"><MediaTrack track={screen} /><div className="participant-caption"><MonitorUp size={14} /> Your screen</div></div> : null}
           {camera && <div className="stage-people"><div className="participant-tile participant-self"><MediaTrack track={camera} /><div className="participant-caption">Your camera</div></div></div>}
           {!screen && !camera && (

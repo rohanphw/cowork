@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Mic, MicOff, MonitorUp, Pause, Play, Square, Video, VideoOff } from "lucide-react";
+import { Camera, Mic, MicOff, MonitorUp, Pause, Play, Square, Video, VideoOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CameraFramingControls } from "./CameraFramingControls";
 import { formatTime } from "./session";
@@ -20,6 +19,37 @@ export function RecordingClock({ clock, state }: Pick<StudioModel, "clock"> & { 
   const elapsedMs = state === "recording" ? clock.elapsedMs + Math.max(0, now - clock.at) : clock.elapsedMs;
   const label = { recording: "REC", paused: "PAUSED", arming: "STARTING", finishing: "SAVING", "save-error": "SAVE FAILED", idle: "STANDBY", finished: "STANDBY" }[state];
   return <div className={`room-clock clock-${state}`}><span />{label}<time>{state === "idle" || state === "finished" ? "00:00:00" : formatTime(elapsedMs)}</time></div>;
+}
+
+export function CountdownSetting({ model }: { model: StudioModel }) {
+  return <label className="countdown-setting">
+    <span>Recording countdown</span>
+    <Select value={String(model.countdownSeconds)} disabled={model.takeState !== "idle" && model.takeState !== "finished"}
+      onValueChange={(value) => model.setCountdownSeconds(value === "10" ? 10 : value === "5" ? 5 : 3)}>
+      <SelectTrigger size="sm" aria-label="Recording countdown"><SelectValue /></SelectTrigger>
+      <SelectContent className="capture-menu">{[3, 5, 10].map((seconds) => <SelectItem key={seconds} value={String(seconds)}>{seconds} seconds</SelectItem>)}</SelectContent>
+    </Select>
+  </label>;
+}
+
+export function RecordingCountdown({ startsAt }: { startsAt: number }) {
+  const remaining = () => Math.max(0, Math.ceil((startsAt - Date.now()) / 1000));
+  const [seconds, setSeconds] = useState(remaining);
+  useEffect(() => {
+    // Recalculate from the recorder's deadline even if a background tab misses a tick.
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const ms = startsAt - Date.now();
+      const next = Math.max(0, Math.ceil(ms / 1000));
+      setSeconds(next);
+      if (next > 0) timer = setTimeout(tick, ms - (next - 1) * 1000);
+    }
+    tick();
+    return () => clearTimeout(timer);
+  }, [startsAt]);
+  return seconds > 0 ? <div className="recording-countdown" role="status" aria-atomic="true">
+    <span>Recording in</span><strong>{seconds}</strong>
+  </div> : null;
 }
 
 export function ActiveRecordingButtons({ model }: { model: StudioModel }) {
@@ -56,14 +86,17 @@ export function DeviceControls({ local, screenOccupied = false, qualityLocked = 
         <CameraFramingControls local={local} />
       </div>
       <Button variant="bare" type="button" className="device-button" data-source="screen" aria-label={local.sources.screen ? "Stop sharing screen" : "Share screen"} aria-pressed={Boolean(local.sources.screen)} disabled={!local.sources.screen && (Boolean(local.busy) || screenOccupied)} title={screenOccupied ? "Someone is already sharing a screen" : local.sources.screen ? "Stop sharing screen" : "Share screen"} onClick={() => void local.toggle("screen")}><MonitorUp size={21} /><span>Share</span></Button>
-      <div className="capture-quality">
-        <Label htmlFor="capture-quality">Capture quality</Label>
-        <Select value={local.quality.id} disabled={qualityLocked || Boolean(local.busy)} onValueChange={(value) => void local.chooseQuality(value)}>
-          <SelectTrigger id="capture-quality" aria-label="Capture quality" title={`Capture quality · ${local.quality.label}`} size="sm" aria-describedby={resolutions.length ? "capture-resolution" : undefined}><SelectValue /><span className="quality-compact" aria-hidden="true"><small>Quality</small>{compactQuality}</span></SelectTrigger>
-          <SelectContent><div className="quality-menu-heading">Capture quality{resolutions.length > 0 && <small>{resolutions.join(" · ")}</small>}</div>{captureProfiles.map(({ id, label }) => <SelectItem key={id} value={id}>{label}</SelectItem>)}</SelectContent>
-        </Select>
-        {resolutions.length > 0 && <small id="capture-resolution">{resolutions.join(" · ")}</small>}
-      </div>
+      <Select value={local.quality.id} disabled={qualityLocked || Boolean(local.busy)} onValueChange={(value) => void local.chooseQuality(value)}>
+        <SelectTrigger className="capture-quality" aria-label="Capture quality" title={`Capture quality · ${local.quality.label}`}
+          aria-description={[local.quality.label, ...resolutions].join(" · ")}>
+          <Camera size={18} aria-hidden="true" />
+          <SelectValue>{compactQuality}</SelectValue>
+        </SelectTrigger>
+        <SelectContent className="capture-menu">
+          {resolutions.length > 0 && <div className="quality-resolution">{resolutions.join(" · ")}</div>}
+          {captureProfiles.map(({ id, label }) => <SelectItem key={id} value={id}>{label}</SelectItem>)}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

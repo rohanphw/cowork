@@ -7,8 +7,8 @@ import {
   Square, SquareStack, Trash2, Volume2, VolumeX,
 } from "lucide-react";
 import {
-  currentCut, defaultBackdrop, defaultTransform, formatTime, initialEdit, isAudio, sourceTransformKey, timelineDuration,
-  type BubblePosition, type EditorBackdrop, type EditorCut, type EditorEdit, type EditorLayout, type EditorProject, type EditorTrack, type FramePlacement, type SourceTransform,
+  activeAt, currentCut, defaultBackdrop, defaultTransform, formatTime, initialEdit, isAudio, sourceTransformKey, timelineDuration,
+  type BubblePosition, type EditorBackdrop, type EditorCut, type EditorEdit, type EditorProject, type EditorTrack, type FramePlacement, type SourceTransform,
 } from "@/lib/editor/model";
 import { setTilePlacement } from "@/lib/editor/placement";
 import { Brand } from "@/components/Brand";
@@ -66,7 +66,7 @@ function readEdit(project: EditorProject): EditorEdit {
     if (!saved) return fallback;
     const edit = JSON.parse(saved) as EditorEdit;
     return Number.isFinite(edit.startMs) && Array.isArray(edit.cuts) && edit.cuts.length && edit.volume
-      ? { ...edit, backdrop: { ...defaultBackdrop, ...edit.backdrop }, transforms: edit.transforms ?? {} } : fallback;
+      ? { ...edit, cuts: initialEdit({ ...project, cuts: edit.cuts }).cuts, backdrop: { ...defaultBackdrop, ...edit.backdrop }, transforms: edit.transforms ?? {} } : fallback;
   } catch {
     return fallback;
   }
@@ -119,15 +119,14 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
   const cut = currentCut(edit.cuts, timeMs);
   const activePlacement = tiles.find(({ key }) => key === selectedPlacement)?.key ?? tiles.at(-1)?.key;
   const visualTracks = project.tracks.filter((track) => !isAudio(track.kind));
+  const visibleAtPlayhead = visualTracks.filter((track) => activeAt(track, timeMs));
   const audioTracks = project.tracks.filter((track) => isAudio(track.kind));
   const tones = useMemo(() => sourceTones(project.tracks), [project.tracks]);
   const sourceChoices = Array.from(new Map(visualTracks.map((track) => [sourceTransformKey(track), trackCaption(track)])), ([id, label]) => ({ id, label }));
   const activeSource = sourceChoices.find(({ id }) => id === selectedSource)?.id ?? sourceChoices[0]?.id;
   const activeTransform = (activeSource && edit.transforms[activeSource]) || defaultTransform;
-  const focusTrackId = cut.focusTrackId ?? (cut.focusParticipantId && visualTracks.find((track) =>
-    track.kind === "camera" && track.participantId === cut.focusParticipantId && track.startMs <= timeMs
-    && timeMs < track.startMs + (track.durationMs ?? Infinity),
-  )?.id);
+  const focusTrackId = visibleAtPlayhead.find((track) => track.id === cut.focusTrackId)?.id
+    ?? visibleAtPlayhead.find((track) => track.kind === "camera" && track.participantId === cut.focusParticipantId)?.id;
   const hasAudio = audioTracks.length > 0;
   const format = formats?.includes(selectedFormat) ? selectedFormat : formats?.[0];
   const isExporting = progress !== null;
@@ -160,19 +159,32 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
   }
 
   function changeCut(changes: Partial<EditorCut>) {
-    const editAt = Math.max(0, Math.round(timeMs));
+    const at = pause();
+    setPlacementDraft(null);
     changeEdit((previous) => {
-      const exact = previous.cuts.find((entry) => Math.abs(entry.timeMs - editAt) <= 60);
-      const time = exact?.timeMs ?? editAt;
-      const next = { ...currentCut(previous.cuts, time), ...changes, timeMs: time };
-      return { ...previous, cuts: [...previous.cuts.filter((entry) => entry.timeMs !== time), next].sort((a, b) => a.timeMs - b.timeMs) };
+      const active = currentCut(previous.cuts, at);
+      return { ...previous, cuts: previous.cuts.map((entry) => entry === active ? { ...entry, ...changes } : entry) };
     });
   }
 
-  function selectLayout(layout: EditorLayout) {
-    pause();
+  function addCut() {
+    const at = Math.floor(pause());
     setPlacementDraft(null);
-    changeCut({ layout, placements: undefined });
+    changeEdit((previous) => {
+      const active = currentCut(previous.cuts, at);
+      if (active.timeMs === at) return previous;
+      const cuts = [...previous.cuts, { ...active, timeMs: at }].sort((a, b) => a.timeMs - b.timeMs);
+      return { ...previous, cuts };
+    });
+  }
+
+  function removeCut() {
+    const at = pause();
+    setPlacementDraft(null);
+    changeEdit((previous) => {
+      const active = currentCut(previous.cuts, at);
+      return active.timeMs === 0 ? previous : { ...previous, cuts: previous.cuts.filter((entry) => entry !== active) };
+    });
   }
 
   function togglePlacement() {
@@ -402,26 +414,31 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
           {panel === "layout" && <div className={styles.inspectorBody}>
             <div className={styles.inspectorHeading}><h2>Layout</h2><span>{formatTime(cut.timeMs, true)}</span></div>
             <div className={styles.layoutOptions} aria-label="Composition layout">
-              {layouts.map(({ id, name, Icon }) => <Button variant="bare" type="button" key={id} onClick={() => selectLayout(id)} aria-pressed={cut.layout === id} disabled={!visualTracks.length || isExporting} aria-label={id === "pip" ? "Picture-in-picture" : undefined}><Icon size={20} /><span>{name}</span></Button>)}
+              {layouts.map(({ id, name, Icon }) => <Button variant="bare" type="button" key={id} onClick={() => changeCut({ layout: id, placements: undefined })} aria-pressed={cut.layout === id} disabled={!visualTracks.length || isExporting} aria-label={id === "pip" ? "Picture-in-picture" : undefined}><Icon size={20} /><span>{name}</span></Button>)}
             </div>
             <div className={styles.formRow}><span>Focus source</span>
-              <Select value={visualTracks.some(({ id }) => id === focusTrackId) ? focusTrackId : automaticFocus} disabled={!visualTracks.length || isExporting} onValueChange={(value) => { pause(); changeCut({ focusTrackId: value === automaticFocus ? undefined : value, focusParticipantId: undefined }); }}>
+              <Select value={focusTrackId ?? automaticFocus} disabled={!visualTracks.length || isExporting} onValueChange={(value) => {
+                const source = visualTracks.find((track) => track.id === value);
+                changeCut({ focusTrackId: source?.id, focusParticipantId: source?.kind === "camera" ? source.participantId : undefined,
+                  ...(source && cut.layout !== "pip" && cut.layout !== "focus" ? { layout: "focus", placements: undefined } : {}) });
+              }}>
                 <SelectTrigger size="sm" className={styles.fieldSelect} aria-label="Focus source"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={automaticFocus}>Automatic</SelectItem>
-                  {visualTracks.map((track) => <SelectItem value={track.id} key={track.id}>{trackCaption(track)}{track.startMs ? ` (${formatTime(track.startMs)})` : ""}</SelectItem>)}
+                  {visualTracks.map((track) => <SelectItem value={track.id} key={track.id} disabled={!activeAt(track, timeMs)}>{trackCaption(track)}{track.startMs ? ` (${formatTime(track.startMs)})` : ""}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
             <div className={styles.formRow}><span>Zoom</span><output>{(cut.zoom ?? 1).toFixed(2)}×</output>
-              <Slider className={styles.fieldSlider} min={1} max={2.5} step={.05} value={[cut.zoom ?? 1]} aria-label="Composition zoom" disabled={!visualTracks.length || isExporting} onValueChange={([zoom]) => { pause(); changeCut({ zoom }); }} />
+              <Slider className={styles.fieldSlider} min={1} max={2.5} step={.05} value={[cut.zoom ?? 1]} aria-label="Composition zoom" disabled={!visualTracks.length || isExporting} onValueChange={([zoom]) => changeCut({ zoom })} />
             </div>
             <div className={styles.formRow}><span>Camera placement</span><div className={styles.placements} aria-label="Camera placement">
-              {bubblePositions.map((value) => <Button variant="bare" key={value} type="button" aria-label={value} title={value} aria-pressed={(cut.bubblePosition ?? "bottom-right") === value} disabled={!visualTracks.length || isExporting} onClick={() => { pause(); setPlacementDraft(null); changeCut({ bubblePosition: value, placements: undefined }); }}><span className={styles.positionMark} data-position={value} /></Button>)}
+              {bubblePositions.map((value) => <Button variant="bare" key={value} type="button" aria-label={value} title={value} aria-pressed={(cut.bubblePosition ?? "bottom-right") === value} disabled={visibleAtPlayhead.length < 2 || isExporting} onClick={() => changeCut({ layout: "pip", bubblePosition: value, placements: undefined })}><span className={styles.positionMark} data-position={value} /></Button>)}
             </div></div>
+            {visibleAtPlayhead.length < 2 && visualTracks.length > 0 && <p className={styles.muted}>Grid and PiP need two video sources at the playhead.</p>}
             <div className={styles.cutActions}>
-              <Button variant="bare" type="button" disabled={!visualTracks.length || isExporting || Math.abs(cut.timeMs - timeMs) <= 60} onClick={() => { pause(); changeCut({}); }}><Plus size={15} /> Add layout cut</Button>
-              <Button variant="bare" type="button" aria-label="Remove current layout cut" title="Remove current layout cut" disabled={cut.timeMs === 0 || isExporting} onClick={() => { pause(); changeEdit((previous) => ({ ...previous, cuts: previous.cuts.filter((entry) => entry.timeMs !== cut.timeMs) })); }}><Trash2 size={15} /></Button>
+              <Button variant="bare" type="button" disabled={!visualTracks.length || isExporting || Math.floor(timeMs) === cut.timeMs} onClick={addCut}><Plus size={15} /> Add layout cut</Button>
+              <Button variant="bare" type="button" aria-label="Remove current layout cut" title="Remove current layout cut" disabled={cut.timeMs === 0 || isExporting} onClick={removeCut}><Trash2 size={15} /></Button>
             </div>
           </div>}
           {panel === "background" && <BackgroundControls

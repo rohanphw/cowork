@@ -49,6 +49,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [roomState, setRoomState] = useState<RoomState>("idle");
   const [reconnecting, setReconnecting] = useState(false);
+  const [countdownSeconds, setCountdownSeconds] = useState<3 | 5 | 10>(3);
   const [takeState, setTakeState] = useState<TakeState>("idle");
   const [error, setError] = useState("");
   const [peerStates, setPeerStates] = useState<Record<string, PeerMediaState>>({});
@@ -604,10 +605,12 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     setError("");
     setTakeState("arming");
     if (solo) void navigator.storage?.persist?.().catch(() => undefined);
+    const localStart = Date.now() + countdownSeconds * 1000;
+    setClock({ at: localStart, elapsedMs: 0 });
     const command = {
       type: "start",
       id: crypto.randomUUID(),
-      startedAt: Date.now() + (current ? current.serverTimeOffset + 1_500 : 0),
+      startedAt: localStart + (current?.serverTimeOffset ?? 0),
       title: title.trim().slice(0, 80) || "Untitled recording",
     } as const;
     try {
@@ -772,7 +775,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   }, [hasUnfinished]);
 
   return {
-    local, room, snapshot, roomState, reconnecting, peerStates, takeState, error, setError, remoteSources, microphones, retrySave, transfer, stage, clock, pendingAction,
+    local, room, snapshot, roomState, reconnecting, peerStates, countdownSeconds, setCountdownSeconds, takeState, error, setError, remoteSources, microphones, retrySave, transfer, stage, clock, pendingAction,
     lastProject, pending, guestCount: expected.length, interrupted, guestStatus, hasUnfinished, endingRoom,
     chooseNextTake, dismissTakeChoice, enter, start, stop, togglePause, chooseLayout, rename, moderate, leave,
   };

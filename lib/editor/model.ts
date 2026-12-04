@@ -75,6 +75,33 @@ export function isAudio(kind: EditorTrackKind) {
   return kind === "microphone" || kind === "screen-audio";
 }
 
+export function activeAt(track: EditorTrack, timeMs: number) {
+  return track.startMs <= timeMs && timeMs < track.startMs + (track.durationMs ?? Infinity);
+}
+
+// Use a representative opening frame when cameras start a few frames apart.
+// This only positions the initial preview; it never trims or retimes footage.
+export function openingPreviewTime(tracks: EditorTrack[], edit: EditorEdit, endMs: number) {
+  const video = tracks.filter((track) => !isAudio(track.kind));
+  const candidates = (video.length ? video : tracks).filter((track) =>
+    track.startMs < endMs && track.startMs + (track.durationMs ?? Infinity) > edit.startMs);
+  if (!candidates.length) return edit.startMs;
+  const first = Math.max(edit.startMs, Math.min(...candidates.map((track) => track.startMs)));
+  const nextCut = edit.cuts.find((cut) => cut.timeMs > first)?.timeMs ?? Infinity;
+  const opening = candidates.filter((track) => track.startMs <= first + 250 && track.startMs < nextCut);
+  let best = first;
+  let count = opening.filter((track) => activeAt(track, first)).length;
+  for (const { startMs } of opening) {
+    if (startMs <= first) continue;
+    const visible = opening.filter((track) => activeAt(track, startMs)).length;
+    if (visible > count || (visible === count && startMs < best)) {
+      count = visible;
+      best = startMs;
+    }
+  }
+  return best;
+}
+
 export function timelineDuration(project: EditorProject) {
   return Math.max(
     0,

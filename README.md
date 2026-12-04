@@ -34,17 +34,17 @@ Create a room, share its invite code, and approve guests. Each participant turns
 
 The sliders button beside **Camera** opens your framing controls. Cameras start mirrored. Zoom in, choose an alignment, or switch mirroring off. Other participants and your saved camera track see the same framing.
 
-Each participant can choose **Capture quality** before recording. The default requests the best supported capture, with manual choices from 720p to 4K. The studio displays the resolution the browser grants for each active video source.
+Each participant can choose a capture resolution from the toolbar’s camera-icon dropdown before recording. The default requests the best supported capture, with manual choices from 720p to 4K. The dropdown shows the resolution the browser grants for each active video source.
 
 Stopping a room recording ends the host’s screen share. Enabled cameras and microphones stay live for the call. The editor’s live call strip shows participants and lets the host toggle their camera and microphone. The host can open the editor while guest tracks arrive or choose **Record again** to return to setup. Guests can stay on the call or leave once they see **The host received your tracks**. If they disconnect while sending, reopening the invite in the same browser can resume transfer while room credentials are still valid. Guests can download their originals after the take or reopen their local copy from **My projects** in the same browser.
 
 The editor supports timeline seeking, in and out trims, layout cuts, focus and picture-in-picture controls, zoom, and a per-track audio mix. Set a solid, gradient, or local image background and adjust padding, corner radius, shadow, and image blur. Each video source has independent mirror, vertical flip, rotation, fit, zoom, and pan controls. Edits and background images stay in the browser.
 
-Use **Edit placement** to move and resize a camera or screen on the preview. Placement is saved for the current layout cut.
+Layout changes apply to the current cut. Use **Add layout cut** at the playhead to start a new composition, or **Edit placement** to move and resize a source within the current cut.
 
 Export at 720p, 1080p, 1440p, or 4K in landscape, portrait, or square. Available formats depend on browser encoding support. Keep the export tab visible until it finishes.
 
-Choose **Download originals** to save a local ZIP with named source recordings, a `filemap.md` with timing and transfer status, and an `AGENTS.md` that describes the files.
+Choose **Download raw files** to save a local ZIP with named source recordings, a `filemap.md` with timing and transfer status, and an `AGENTS.md` that describes the files.
 
 Projects reopen from **My projects** at `/projects` on the same browser profile. Cowork requests persistent storage where the browser supports it. Clearing the site’s data removes originals and local edits. Finished videos can be downloaded.
 

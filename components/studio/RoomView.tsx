@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import {
   Check, Clapperboard, Copy, EyeOff, LayoutGrid, LockKeyhole, LogOut, Maximize,
   Monitor, MonitorUp, PictureInPicture2, UsersRound, X,
@@ -19,7 +19,7 @@ import { initials, type Layout } from "./session";
 import type { StudioModel } from "./useStudio";
 import { ParticipantTile } from "./ParticipantTile";
 import { MediaTrack } from "./MediaTrack";
-import { ActiveRecordingButtons, DeviceControls, RecordingClock } from "./CaptureControls";
+import { ActiveRecordingButtons, CountdownSetting, DeviceControls, RecordingClock, RecordingCountdown } from "./CaptureControls";
 
 const mediaLabels: Record<PeerMediaState, string> = {
   connecting: "Connecting call…", connected: "Call connected", reconnecting: "Call interrupted · reconnecting…",
@@ -41,7 +41,8 @@ export default function RoomView({ model, onOpenEditor }: {
   const [title, setTitle] = useState("Untitled recording");
   const [copied, setCopied] = useState<"code" | "invite" | "">("");
   const [name, setName] = useState<string | null>(null);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const panelToggle = useRef<HTMLButtonElement>(null);
   const [savingName, setSavingName] = useState(false);
 
   if (!room || !snapshot) return <main className="studio-load" aria-busy="true"><Brand /><p>Connecting to room</p></main>;
@@ -110,10 +111,10 @@ export default function RoomView({ model, onOpenEditor }: {
             {host ? <Input unstyled aria-label="Recording title" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} readOnly={locked || isRecording} /> : <span>Room {room.code}</span>}
           </div>
           <RecordingClock clock={model.clock} state={takeState} />
-          <Button variant="secondary" size="sm" className="room-people-button" aria-expanded={panelOpen} aria-controls="room-controls"
-            aria-label="People and room controls" title="People and room controls" onClick={() => setPanelOpen(!panelOpen)}>
-            <UsersRound size={17} /><span>{approved.length}</span>
-            {host && requests.length > 0 && <span className="waiting-count" role="status">{requests.length} waiting</span>}
+          <Button variant="secondary" size="sm" ref={panelToggle} className="room-controls-toggle" aria-expanded={panelOpen} aria-controls="room-controls"
+            aria-label="Room Controls" onClick={() => setPanelOpen((open) => !open)}>
+            <UsersRound size={17} aria-hidden="true" /> Room Controls
+            {host && requests.length > 0 && <span className="waiting-count" role="status">{requests.length}<span className="waiting-label"> waiting</span></span>}
           </Button>
           <AlertDialogTrigger asChild>
             <Button variant="secondary" size="sm" className="leave-button" onClick={requestLeave} title={leaveLabel} aria-label={leaveLabel}
@@ -122,16 +123,17 @@ export default function RoomView({ model, onOpenEditor }: {
             </Button>
           </AlertDialogTrigger>
         </header>
-        <div className="room-workspace" data-panel-open={panelOpen}>
-          <section className="room-main" aria-label="Live studio">
-            <div className={`room-stage stage-${stageFormat}`} data-participants={approved.length}>
-              {showScreen && <div className="room-shared"><MediaTrack track={sharingTrack} /><div className="participant-caption"><MonitorUp size={14} /> {stage.hideNames ? "Shared screen" : `${sharing.name}’s screen`}</div></div>}
-              <div className="stage-people">
-                {(stageFormat === "focus" || stageFormat === "pip" ? (spotlight ? [spotlight] : []) : approved).map((participant) => (
-                  <ParticipantTile key={participant.id} participant={participant} sources={sourcesFor(participant)} self={participant.id === ownId} hideNames={stage.hideNames} />
-                ))}
-              </div>
+        <section className="room-workspace" data-panel-open={panelOpen} aria-label="Live studio">
+          <div className={`room-stage stage-${stageFormat}`} data-participants={approved.length}>
+            {takeState === "arming" && <RecordingCountdown key={model.clock.at} startsAt={model.clock.at} />}
+            {showScreen && <div className="room-shared"><MediaTrack track={sharingTrack} /><div className="participant-caption"><MonitorUp size={14} /> {stage.hideNames ? "Shared screen" : `${sharing.name}’s screen`}</div></div>}
+            <div className="stage-people">
+              {(stageFormat === "focus" || stageFormat === "pip" ? (spotlight ? [spotlight] : []) : approved).map((participant) => (
+                <ParticipantTile key={participant.id} participant={participant} sources={sourcesFor(participant)} self={participant.id === ownId} hideNames={stage.hideNames} />
+              ))}
             </div>
+          </div>
+          <div className="room-main">
             <div className="studio-controls">
               <DeviceControls local={local} screenOccupied={screenOccupied} qualityLocked={isRecording || locked} />
               {host && (
@@ -155,74 +157,87 @@ export default function RoomView({ model, onOpenEditor }: {
                 {model.lastProject && <RawFilesButton projectId={model.lastProject.id} title={model.lastProject.title} pendingTracks={0} />}
               </div>
             )}
-          </section>
+          </div>
 
-          <aside hidden={!panelOpen} id="room-controls" className="room-sidebar" aria-label="Room controls">
-            <section className="side-section invite-section">
-              <h2>Room</h2>
-              <div className="room-code"><code>{room.code}</code><Button variant="bare" type="button" aria-label="Copy room code" title="Copy room code" onClick={() => void copy("code")}>{copied === "code" ? <Check size={15} /> : <Copy size={15} />}</Button></div>
-              <Button variant="secondary" size="sm" className="invite-button" onClick={() => void copy("invite")}>{copied === "invite" ? <Check size={14} /> : <Copy size={14} />}{copied === "invite" ? "Invite copied" : "Copy invite link"}</Button>
-            </section>
-            <section className="side-section">
-              <h2>In the room <span className="side-count">{approved.length}/{MAX_PARTICIPANTS}</span></h2>
-              <ul className="participant-list">
-                {approved.map((participant) => {
-                  const state = model.peerStates[participant.id] ?? "connecting";
-                  const media = state === "unavailable" && !room.relayConfigured ? "Call unavailable · no relay configured" : mediaLabels[state];
-                  return (
-                    <li key={participant.id}>
-                      <span className="participant-initial">{initials(participant.name)}</span>
-                      <span className="side-person"><strong>{participant.name}{participant.id === ownId ? " (you)" : ""}</strong><small>{participant.role === "host" ? "Host" : transfer[participant.id] === "saved" ? "Tracks saved" : transfer[participant.id] === "transferring" ? "Sending tracks" : transfer[participant.id] === "incomplete" ? "Incomplete transfer" : "Guest"}</small>
-                        {participant.id !== ownId && <small role="status">{participant.role === "host" && snapshot.hostOnline === false ? "Host signaling offline · " : ""}{media}</small>}
-                      </span>
-                      {host && participant.role === "guest" && <Button variant="bare" type="button" className="remove-person" aria-label={`Remove ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={14} /></Button>}
-                    </li>
-                  );
-                })}
-              </ul>
-              {!locked && !isRecording && <form className="room-name-form" onSubmit={async (event) => {
-                event.preventDefault();
-                if (!name?.trim() || savingName) return;
-                setSavingName(true);
-                if (await model.rename(name)) setName(null);
-                setSavingName(false);
-              }}>
-                <Label htmlFor="room-display-name">Your display name</Label>
-                <Input id="room-display-name" value={name ?? self.name} onChange={(event) => setName(event.target.value)}
-                  maxLength={40} autoComplete="nickname" disabled={savingName} required />
-                <Button variant="outline" size="sm" type="submit" disabled={savingName || !name?.trim() || name.trim() === self.name}>Save</Button>
-              </form>}
-            </section>
-            {host && requests.length > 0 && (
-              <section className="side-section requests-section">
-                <h2>Join requests <span className="side-count">{requests.length}</span></h2>
-                {approved.length >= MAX_PARTICIPANTS && <p>All seats are occupied. You can approve a request when a guest leaves.</p>}
-                {requests.map((participant) => (
-                  <div className="join-request" key={participant.id}><strong>{participant.name}</strong><Button variant="bare" type="button" title="Decline" aria-label={`Decline ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={15} /></Button><Button variant="bare" type="button" title="Approve" disabled={approved.length >= MAX_PARTICIPANTS} aria-label={`Approve ${participant.name}`} onClick={() => void model.moderate(participant.id, true)}><Check size={16} /></Button></div>
-                ))}
-              </section>
-            )}
-            {host && (
-              <section className="side-section layout-section">
-                <h2>Layout</h2>
-                <div className="layout-options">
-                  {layouts.map(({ value, label, icon: Icon }) => <Button variant="bare" type="button" key={value} aria-pressed={stage.layout === value} onClick={() => model.chooseLayout(value, stage.focusPeerId)}><Icon size={18} /><span>{label}</span></Button>)}
+          <aside inert={!panelOpen} id="room-controls" className="room-sidebar" aria-label="Room controls">
+            <div className="room-sidebar-body">
+              <section className="side-section invite-section">
+                <div className="sidebar-heading">
+                  <h2>Room</h2>
+                  <Button variant="secondary" size="sm" aria-label="Close sidebar" title="Close sidebar" onClick={() => {
+                    setPanelOpen(false);
+                    panelToggle.current?.focus();
+                  }}><X size={16} /></Button>
                 </div>
-                <Button variant="outline" size="sm" className="room-hide-names" aria-pressed={Boolean(stage.hideNames)}
-                  onClick={() => model.chooseLayout(stage.layout, stage.focusPeerId, !stage.hideNames)}><EyeOff size={15} /> Hide names</Button>
-                {(stage.layout === "focus" || stage.layout === "pip") && (
-                  <div className="spotlight-select">
-                    <Label htmlFor="featured-camera">Featured camera</Label>
-                    <Select value={spotlight?.id ?? ""} onValueChange={(id) => model.chooseLayout(stage.layout, id)}>
-                      <SelectTrigger id="featured-camera" size="sm"><SelectValue placeholder="Choose a guest" /></SelectTrigger>
-                      <SelectContent>{approved.map((person) => <SelectItem key={person.id} value={person.id}>{person.name}</SelectItem>)}</SelectContent>
-                    </Select>
-                  </div>
-                )}
+                <div className="room-code"><code>{room.code}</code><Button variant="bare" type="button" aria-label="Copy room code" title="Copy room code" onClick={() => void copy("code")}>{copied === "code" ? <Check size={15} /> : <Copy size={15} />}</Button></div>
+                <Button variant="secondary" size="sm" className="invite-button" onClick={() => void copy("invite")}>{copied === "invite" ? <Check size={14} /> : <Copy size={14} />}{copied === "invite" ? "Invite copied" : "Copy invite link"}</Button>
               </section>
-            )}
+              <section className="side-section">
+                <h2>In the room <span className="side-count">{approved.length}/{MAX_PARTICIPANTS}</span></h2>
+                <ul className="participant-list">
+                  {approved.map((participant) => {
+                    const state = model.peerStates[participant.id] ?? "connecting";
+                    const media = state === "unavailable" && !room.relayConfigured ? "Call unavailable · no relay configured" : mediaLabels[state];
+                    return (
+                      <li key={participant.id}>
+                        <span className="participant-initial">{initials(participant.name)}</span>
+                        <span className="side-person"><strong>{participant.name}{participant.id === ownId ? " (you)" : ""}</strong><small>{participant.role === "host" ? "Host" : transfer[participant.id] === "saved" ? "Tracks saved" : transfer[participant.id] === "transferring" ? "Sending tracks" : transfer[participant.id] === "incomplete" ? "Incomplete transfer" : "Guest"}</small>
+                          {participant.id !== ownId && <small role="status">{participant.role === "host" && snapshot.hostOnline === false ? "Host signaling offline · " : ""}{media}</small>}
+                        </span>
+                        {host && participant.role === "guest" && <Button variant="bare" type="button" className="remove-person" aria-label={`Remove ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={14} /></Button>}
+                      </li>
+                    );
+                  })}
+                </ul>
+                {!locked && !isRecording && <form className="room-name-form" onSubmit={async (event) => {
+                  event.preventDefault();
+                  if (!name?.trim() || savingName) return;
+                  setSavingName(true);
+                  if (await model.rename(name)) setName(null);
+                  setSavingName(false);
+                }}>
+                  <Label htmlFor="room-display-name">Your display name</Label>
+                  <Input id="room-display-name" value={name ?? self.name} onChange={(event) => setName(event.target.value)}
+                    maxLength={40} autoComplete="nickname" disabled={savingName} required />
+                  <Button variant="outline" size="sm" type="submit" disabled={savingName || !name?.trim() || name.trim() === self.name}>Save</Button>
+                </form>}
+              </section>
+              {host && requests.length > 0 && (
+                <section className="side-section requests-section">
+                  <h2>Join requests <span className="side-count">{requests.length}</span></h2>
+                  {approved.length >= MAX_PARTICIPANTS && <p>All seats are occupied. You can approve a request when a guest leaves.</p>}
+                  {requests.map((participant) => (
+                    <div className="join-request" key={participant.id}><strong>{participant.name}</strong><Button variant="bare" type="button" title="Decline" aria-label={`Decline ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={15} /></Button><Button variant="bare" type="button" title="Approve" disabled={approved.length >= MAX_PARTICIPANTS} aria-label={`Approve ${participant.name}`} onClick={() => void model.moderate(participant.id, true)}><Check size={16} /></Button></div>
+                  ))}
+                </section>
+              )}
+              {host && (
+                <section className="side-section">
+                  <CountdownSetting model={model} />
+                </section>
+              )}
+              {host && (
+                <section className="side-section layout-section">
+                  <h2>Layout</h2>
+                  <div className="layout-options">
+                    {layouts.map(({ value, label, icon: Icon }) => <Button variant="bare" type="button" key={value} aria-pressed={stage.layout === value} onClick={() => model.chooseLayout(value, stage.focusPeerId)}><Icon size={18} /><span>{label}</span></Button>)}
+                  </div>
+                  <Button variant="outline" size="sm" className="room-hide-names" aria-pressed={Boolean(stage.hideNames)}
+                    onClick={() => model.chooseLayout(stage.layout, stage.focusPeerId, !stage.hideNames)}><EyeOff size={15} /> Hide names</Button>
+                  {(stage.layout === "focus" || stage.layout === "pip") && (
+                    <div className="spotlight-select">
+                      <Label htmlFor="featured-camera">Featured camera</Label>
+                      <Select value={spotlight?.id ?? ""} onValueChange={(id) => model.chooseLayout(stage.layout, id)}>
+                        <SelectTrigger id="featured-camera" size="sm"><SelectValue placeholder="Choose a guest" /></SelectTrigger>
+                        <SelectContent>{approved.map((person) => <SelectItem key={person.id} value={person.id}>{person.name}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
           </aside>
-        </div>
+        </section>
       </main>
       <AlertDialogContent className="studio-dialog">
         <AlertDialogTitle>{host ? "End the room for everyone?" : "Leave this room?"}</AlertDialogTitle>

@@ -36,14 +36,16 @@ export function Lobby({ mode, changeMode, initialCode, busy, error, onEnter }: {
         <section className="lobby-content" aria-labelledby="lobby-title">
           <h1 id="lobby-title">{mode === "host" ? "Create a room." : "Join a room."}</h1>
           <p>{mode === "host" ? "Invite your friends to record in a private studio." : "Use the eight-character code from your host."}</p>
-          <form className="lobby-form" onSubmit={(event) => void submit(event)}>
+          <form className="lobby-form" data-mode={mode} onSubmit={(event) => void submit(event)}>
             {mode === "join" && <Label>Room code<Input name="code" autoComplete="off" autoCapitalize="characters" spellCheck={false} pattern="[A-Z0-9]{8}" required value={code} placeholder="AX7Q4M2K" onChange={(event) => setCode(normalizeRoomCode(event.target.value).replace(/[^A-Z0-9]/g, "").slice(0, 8))} /></Label>}
             <Label>Your name<Input name="name" autoComplete="nickname" spellCheck={false} maxLength={40} required value={name} placeholder="e.g. Alex" onChange={(event) => setName(event.target.value)} /></Label>
             <Button type="submit" disabled={busy || !name.trim() || (mode === "join" && code.length !== 8)}>
               {busy ? "Connecting…" : mode === "host" ? "Create private room" : "Request to join"}<ArrowRight size={17} />
             </Button>
           </form>
-          {error && <p className="studio-error" role="alert">{error}</p>}
+          {error && <p className="studio-error" role="alert">{error.split(/(\bMy projects\b)/).map((text, index) =>
+            text === "My projects" ? <Link key={index} href="/projects">{text}</Link> : text
+          )}</p>}
           <div className="lobby-switch">
             <Button variant="bare" type="button" className="lobby-link" onClick={() => changeMode(mode === "join" ? "host" : "join")} disabled={busy}>
               {mode === "join" ? "Create a room instead" : "Join with a code"}

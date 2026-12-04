@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, Camera, Mic, MonitorUp } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { Brand } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 
@@ -21,51 +21,85 @@ export const metadata: Metadata = {
   twitter: { card: "summary_large_image" },
 };
 
-const sources = [
-  { id: "screen", name: "Screen", icon: MonitorUp, detail: "Keep the shared screen as its own video track." },
-  { id: "camera", name: "Camera", icon: Camera, detail: "Switch between presenters after the take." },
-  { id: "microphone", name: "Microphone", icon: Mic, detail: "Adjust each person’s volume separately." },
-];
+function RoomPreview() {
+  return (
+    <section className="room-preview" aria-labelledby="preview-title">
+      <header className="preview-bar">
+        <h2 id="preview-title">Room preview</h2>
+        <fieldset className="preview-switch" aria-label="Preview layout">
+          <label><input type="radio" name="preview-layout" value="grid" defaultChecked />Grid</label>
+          <label><input type="radio" name="preview-layout" value="focus" />Focus</label>
+        </fieldset>
+      </header>
+      <div className="preview-seats">
+        <div className="preview-seat host-seat">
+          <div className="preview-flower" aria-hidden="true">
+            {Array.from({ length: 6 }, (_, i) => <i key={i} style={{ transform: `rotate(${i * 30}deg)` }} />)}
+          </div>
+          <span>Host</span>
+        </div>
+        <div className="preview-seat guest-seat">
+          <div className="preview-fan" aria-hidden="true">
+            {Array.from({ length: 9 }, (_, i) => <i key={i} style={{ transform: `rotate(${(i - 4) * 15}deg)` }} />)}
+          </div>
+          <span>Guest</span>
+        </div>
+      </div>
+      <div className="preview-status">
+        Microphone
+        <div className="preview-level" aria-hidden="true">
+          {Array.from({ length: 42 }, (_, i) => <i key={i} style={{ height: `${Math.round(18 + 76 * Math.abs(Math.sin(i * .83) * Math.cos(i * .18)))}%` }} />)}
+        </div>
+        <span>Local recording</span>
+      </div>
+    </section>
+  );
+}
 
 export default function Home() {
   return (
-    <main className="landing">
-      <header className="landing-header landing-width">
+    <div className="landing">
+      <header className="landing-header">
         <Brand />
         <nav aria-label="Main navigation">
-          <a className="nav-how" href="#how-it-works">How it works</a>
-          <Link href="/projects">My projects</Link>
+          <a href="#how-it-works">How it works</a>
+          <a href="#self-host">Self-host</a>
+          <Link href="/projects">My projects <ArrowUpRight size={14} aria-hidden="true" /></Link>
         </nav>
       </header>
-      <section className="landing-hero landing-width" aria-labelledby="hero-title">
-        <div className="landing-intro">
+      <main>
+        <section className="landing-hero" aria-labelledby="hero-title">
           <h1 id="hero-title">Record <em>together.</em></h1>
-          <p>A browser studio for demos, walkthroughs, and videos you make with friends.</p>
-          <p className="landing-source">
-            <a href="https://github.com/rohanphw/cowork#host-your-own-cowork">Host your own instance</a>
-            {", or ask your agent to review the "}
-            <a href="https://github.com/rohanphw/cowork">code on GitHub</a> before you record.
+          <div className="hero-intro">
+            <p>A browser studio for demos, walkthroughs, and videos you make with friends.</p>
+            <div className="hero-actions">
+              <Button asChild><Link href="/studio">Start a room <ArrowUpRight size={16} aria-hidden="true" /></Link></Button>
+              <Button asChild variant="secondary"><Link href="/studio?mode=solo">Record solo</Link></Button>
+              <Button asChild variant="secondary"><Link href="/studio?mode=join">Join with a code</Link></Button>
+            </div>
+          </div>
+        </section>
+        <RoomPreview />
+        <section className="landing-info" id="how-it-works" aria-labelledby="how-title">
+          <h2 id="how-title">How Cowork <em>works</em></h2>
+          <p>
+            WebRTC connects everyone on the call. Each browser records its camera, mic, and shared screen as separate tracks
+            and saves them on that device. As you record, guests send their tracks to the host’s browser, where the host can
+            edit and export the video.
           </p>
-        </div>
-        <div className="hero-actions">
-          <Button asChild><Link href="/studio">Start a room <ArrowRight size={18} /></Link></Button>
-          <Button asChild variant="outline"><Link href="/studio?mode=solo">Record solo <ArrowRight size={16} /></Link></Button>
-          <Button asChild variant="outline"><Link href="/studio?mode=join">Join with a code <ArrowRight size={16} /></Link></Button>
-          <p>Free to use. Your footage stays on your devices.</p>
-        </div>
-      </section>
-      <section className="landing-workflow landing-width" id="how-it-works" aria-labelledby="workflow-title">
-        <div className="landing-workflow-intro">
-          <h2 id="workflow-title">Separate tracks.<br />One editor.</h2>
-          <p>Record on your own or invite up to four friends. Edit your take and export the finished video from your browser.</p>
-        </div>
-        <ul className="source-list">
-          {sources.map(({ id, name, icon: Icon, detail }) => (
-            <li key={id} data-source={id}><Icon size={19} strokeWidth={1.6} /><div><h3>{name}</h3><p>{detail}</p></div></li>
-          ))}
-        </ul>
-      </section>
-      <footer className="landing-footer landing-width"><Brand /><Link href="/projects">My projects</Link></footer>
-    </main>
+        </section>
+        <section className="landing-info" id="self-host" aria-labelledby="self-host-title">
+          <h2 id="self-host-title">Host your own <em>Cowork instance</em></h2>
+          <p>
+            Our <a href="https://github.com/rohanphw/cowork#host-your-own-cowork">setup guide</a> walks you through hosting Cowork on your own domain.
+            Before your first recording, you can have your agent review the <a href="https://github.com/rohanphw/cowork">source code on GitHub</a>.
+          </p>
+        </section>
+      </main>
+      <footer className="landing-footer">
+        <Brand />
+        <Link href="/projects">My projects</Link>
+      </footer>
+    </div>
   );
 }

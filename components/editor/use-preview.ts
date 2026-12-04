@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { drawComposite, type CompositeTile } from "@/lib/editor/compositor";
 import type { OutputAspect } from "@/lib/editor/export-settings";
 import { loadSource, syncSources, type MediaSource } from "@/lib/editor/media";
-import { isAudio, type EditorEdit, type EditorTrack } from "@/lib/editor/model";
+import { openingPreviewTime, type EditorEdit, type EditorTrack } from "@/lib/editor/model";
 
 function sameTiles(previous: CompositeTile[], next: CompositeTile[]) {
   return previous.length === next.length && previous.every((tile, index) => {
@@ -48,19 +48,21 @@ export function usePreview(tracks: EditorTrack[], edit: EditorEdit, endMs: numbe
   }, [draw]);
 
   const pause = useCallback(() => {
+    untouched.current = false;
     isPlaying.current = false;
     cancelAnimationFrame(frame.current);
     syncSources(sources.current.values(), position.current, false, controls.current.edit.volume);
     setTimeMs(position.current);
     setPlaying(false);
     draw();
+    return position.current;
   }, [draw]);
 
   const play = useCallback(() => {
     const { edit: current, endMs: end } = controls.current;
     if (!sources.current.size || end <= current.startMs || isPlaying.current) return;
+    if (untouched.current || position.current < current.startMs || position.current >= end - 45) position.current = current.startMs;
     untouched.current = false;
-    if (position.current < current.startMs || position.current >= end - 45) position.current = current.startMs;
     isPlaying.current = true;
     setPlaying(true);
     for (const source of sources.current.values()) source.playBlocked = false;
@@ -113,8 +115,6 @@ export function usePreview(tracks: EditorTrack[], edit: EditorEdit, endMs: numbe
     const loading = requests.current;
     const errors = failed.current;
     const ids = new Set(tracks.map((track) => track.id));
-    const visualTracks = tracks.filter((track) => !isAudio(track.kind));
-    const earliestSource = (visualTracks.length ? visualTracks : tracks).reduce((earliest, track) => Math.min(earliest, track.startMs), Infinity);
     for (const [id, source] of map) {
       if (!ids.has(id)) {
         source.dispose();
@@ -142,11 +142,29 @@ export function usePreview(tracks: EditorTrack[], edit: EditorEdit, endMs: numbe
           return;
         }
         source.element.addEventListener("seeked", draw);
+        if (source.element instanceof HTMLVideoElement && typeof source.element.requestVideoFrameCallback === "function") {
+          // A paused video can report loadeddata or seeked before its pixels
+          // are available to drawImage. Redraw when that frame is presented.
+          const video = source.element;
+          let callback = 0;
+          const onFrame = () => {
+            video.cancelVideoFrameCallback(callback);
+            callback = video.requestVideoFrameCallback(draw);
+          };
+          video.addEventListener("seeking", onFrame);
+          onFrame();
+          const dispose = source.dispose;
+          source.dispose = () => {
+            video.cancelVideoFrameCallback(callback);
+            video.removeEventListener("seeking", onFrame);
+            video.removeEventListener("seeked", draw);
+            dispose();
+          };
+        }
         map.set(track.id, source);
-        if (untouched.current && Number.isFinite(earliestSource)) {
+        if (untouched.current) {
           const { edit: current, endMs: end } = controls.current;
-          const firstSource = earliestSource < end ? earliestSource : 0;
-          position.current = Math.max(firstSource, current.startMs);
+          position.current = openingPreviewTime(tracks, current, end);
           setTimeMs(position.current);
           syncSources(map.values(), position.current, false, current.volume);
         } else {
