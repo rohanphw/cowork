@@ -109,6 +109,77 @@ async function verifyMedia(page, count = 1) {
   throw new Error(`Timed out checking ${count} ${mode} media connections. Peer states: ${states.join(", ")}`);
 }
 
+async function waitForMicrophone(page, matches, message, timeout = 10_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const stats = await page.evaluate(async () => {
+      const audio = document.querySelector("audio");
+      const pc = window.testPeers.find((p) => p.connectionState === "connected");
+      const receiver = pc?.getReceivers().find((r) => r.track === audio?.srcObject?.getAudioTracks()[0]);
+      if (!receiver || audio.paused) return null;
+      return [...(await receiver.getStats()).values()].find((s) => s.type === "inbound-rtp") ?? null;
+    });
+    if (stats && matches(stats)) return stats;
+    await delay(100);
+  }
+  throw new Error(message);
+}
+
+async function prepareFirstSyllable(host, guest) {
+  // Establish that the silent RTP clock is ticking before the first device acquisition.
+  let firstPacketCount;
+  await waitForMicrophone(host, (stats) => {
+    firstPacketCount ??= stats.packetsReceived;
+    return stats.packetsReceived > firstPacketCount && stats.totalAudioEnergy / stats.totalSamplesDuration < 1e-7;
+  }, "The muted guest must deliver silent microphone packets before unmute.");
+  assert.ok(await guest.evaluate(() => window.testCaptureTracks.every((track) => track.kind !== "audio")));
+  await host.evaluate(() => {
+    const stream = document.querySelector("audio").srcObject;
+    const recorder = new MediaRecorder(new MediaStream(stream.getAudioTracks()));
+    const parts = [];
+    recorder.ondataavailable = ({ data }) => parts.push(data);
+    window.syllableBlob = new Promise((resolve) => { recorder.onstop = () => resolve(new Blob(parts)); });
+    recorder.start();
+    window.syllableRecorder = recorder;
+  });
+  await guest.evaluate(async () => {
+    const ctx = new AudioContext();
+    await ctx.resume();
+    window.syllableContext = ctx;
+    const acquire = navigator.mediaDevices.getUserMedia;
+    navigator.mediaDevices.getUserMedia = (constraints) => {
+      if (!constraints.audio) return acquire.call(navigator.mediaDevices, constraints);
+      navigator.mediaDevices.getUserMedia = acquire;
+      const output = ctx.createMediaStreamDestination();
+      const tone = ctx.createOscillator();
+      tone.connect(output);
+      tone.start(ctx.currentTime + .04);
+      tone.stop(ctx.currentTime + .24);
+      return Promise.resolve(output.stream);
+    };
+  });
+}
+
+async function checkFirstSyllable(host) {
+  // The fixture emits exactly one 200 ms tone. A later sound cannot satisfy this check.
+  const heardMs = await host.evaluate(async () => {
+    window.syllableRecorder.stop();
+    const blob = await window.syllableBlob;
+    const ctx = new OfflineAudioContext(1, 48_000, 48_000);
+    const audio = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const samples = audio.getChannelData(0);
+    const step = Math.round(audio.sampleRate / 100);
+    let heard = 0;
+    for (let i = 0; i + step <= samples.length; i += step) {
+      let energy = 0;
+      for (let j = 0; j < step; j++) energy += samples[i + j] ** 2;
+      if (energy / step > .0025) heard += 10;
+    }
+    return heard;
+  });
+  assert.ok(heardMs >= 160, `Only ${heardMs} ms of the first 200 ms guest syllable reached the host.`);
+}
+
 async function recordingDigests(page) {
   return page.evaluate(async () => {
     const read = (req) => new Promise((resolve, reject) => {
@@ -140,6 +211,7 @@ try {
   await admit(host, guest, code, "Test guest");
   await Promise.all([enableDevices(host), button(guest, "Enable camera").click()]);
   await host.waitForFunction(() => document.querySelector(".participant-tile:not(.participant-self) video")?.videoWidth > 0);
+  await prepareFirstSyllable(host, guest);
   const pollHeld = Promise.withResolvers();
   const releasePoll = Promise.withResolvers();
   const roomPoll = `**/api/rooms/${code}*`;
@@ -154,17 +226,16 @@ try {
     await Promise.race([pollHeld.promise, delay(10_000).then(() => { throw new Error("Host poll never started"); })]);
     await button(guest, "Enable microphone").click();
     // The old playout path waited for this very poll to announce the new microphone.
-    await host.waitForFunction(async () => {
-      const audio = document.querySelector("audio");
-      const peer = window.testPeers.find((p) => p.connectionState === "connected");
-      const receiver = peer?.getReceivers().find((r) => r.track === audio?.srcObject?.getAudioTracks()[0]);
-      if (!receiver || audio.paused || !audio.currentTime) return false;
-      return [...(await receiver.getStats()).values()].some((s) => s.type === "inbound-rtp" && s.totalAudioEnergy > 0);
-    }, undefined, { timeout: 5000 });
+    await waitForMicrophone(host, (s) => s.totalAudioEnergy > .002, "No guest audio while the host poll was held.", 5000);
+    await delay(400);
+    await checkFirstSyllable(host);
   } finally {
     releasePoll.resolve();
     await host.unrouteAll({ behavior: "wait" });
   }
+  await button(guest, "Mute microphone").click();
+  await guest.evaluate(() => window.syllableContext.close());
+  await button(guest, "Enable microphone").click();
   await Promise.all([verifyMedia(host), verifyMedia(guest)]);
   assert.equal(await host.locator(".join-request").count(), 0);
 
@@ -324,7 +395,8 @@ try {
   await guest.waitForFunction(() => !document.querySelector(".participant-tile:not(.participant-self) video")
     && !document.querySelector(".room-shared video"));
   assert.ok(await host.evaluate(() => window.testPeers.filter((p) => p.connectionState === "connected")
-    .every((p) => p.getSenders().every((sender) => !sender.track))));
+    .every((p) => p.getTransceivers().every(({ sender }, i) => i === 1
+      ? !window.testCaptureTracks.includes(sender.track) : !sender.track))));
   // A temporary sender failure must recover without another device toggle.
   await host.evaluate(() => {
     const peer = window.testPeers.find((p) => p.connectionState === "connected");
@@ -336,17 +408,10 @@ try {
       return replaceTrack(track);
     };
   });
+  const muted = await waitForMicrophone(guest, () => true, "Missing host microphone receiver.");
   await button(host, "Enable call microphone").click();
-  await guest.waitForFunction(() => [...document.querySelectorAll("audio")].some(el => el.srcObject && !el.paused));
-  const inboundMic = () => guest.evaluate(async () => {
-    const peer = window.testPeers.find((p) => p.connectionState === "connected");
-    const mic = peer.getTransceivers().find((t) => t.receiver.track.kind === "audio").receiver;
-    return [...(await mic.getStats()).values()].find((s) => s.type === "inbound-rtp")?.packetsReceived ?? 0;
-  });
-  const before = await inboundMic();
-  const deadline = Date.now() + 15_000;
-  while (await inboundMic() <= before && Date.now() < deadline) await delay(250);
-  assert.ok(await inboundMic() > before, "The re-enabled editor microphone must deliver fresh audio.");
+  await waitForMicrophone(guest, (s) => s.totalAudioEnergy - muted.totalAudioEnergy >= .002,
+    "The re-enabled editor microphone must deliver fresh audio.", 15_000);
   assert.equal(await guest.locator(".participant-tile:not(.participant-self) video").count(), 0);
 
   await button(host, "Back to room").click();

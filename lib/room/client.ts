@@ -198,6 +198,7 @@ export class RoomConnection {
   private pollFailures = 0;
   private resyncId?: string;
   private sources: RoomSources = {};
+  private silentMic?: { context: AudioContext; track: MediaStreamTrack };
   private readonly sourceListeners = new Map<RoomSource, AbortController>();
   private presence: string | undefined = "";
   private screenApproved = false;
@@ -323,6 +324,7 @@ export class RoomConnection {
     this.sourceListeners.clear();
     this.sources = {};
     for (const peer of this.peers.values()) this.closePeer(peer);
+    this.releaseSilentMic();
   }
 
   async leave() {
@@ -746,9 +748,39 @@ export class RoomConnection {
     return peer.sourceQueue;
   }
 
+  // A null sender stops RTP. Keep the microphone receiver clocked between real
+  // inputs without acquiring a device or recording a silent track.
+  private mutedMicrophone() {
+    if (!this.silentMic && typeof AudioContext !== "undefined") {
+      let context: AudioContext | undefined;
+      try {
+        context = new AudioContext({ latencyHint: "interactive" });
+        const output = context.createMediaStreamDestination();
+        output.channelCount = 1;
+        const silence = context.createConstantSource();
+        silence.offset.value = 0;
+        silence.connect(output);
+        silence.start();
+        this.silentMic = { context, track: output.stream.getAudioTracks()[0] };
+        if (context.state === "suspended") void context.resume().catch(() => {});
+      } catch {
+        // A browser without a usable Web Audio context can still send the real microphone.
+        void context?.close().catch(() => {});
+      }
+    }
+    return this.silentMic?.track ?? null;
+  }
+
+  private releaseSilentMic() {
+    if (!this.silentMic) return;
+    this.silentMic.track.stop();
+    void this.silentMic.context.close().catch(() => {});
+    this.silentMic = undefined;
+  }
+
   private outgoingTrack(source: RoomSource) {
     if ((source === "screen" || source === "screenAudio") && !this.screenApproved) return null;
-    return this.sources[source] ?? null;
+    return this.sources[source] ?? (source === "microphone" ? this.mutedMicrophone() : null);
   }
 
   private limitVideoBitrates(peer: Peer) {
@@ -854,6 +886,7 @@ export class RoomConnection {
     clearTimeout(peer.offerTimer);
     clearTimeout(peer.mediaTimer);
     peer.pc.close();
+    if (!this.peers.size) this.releaseSilentMic();
     for (const source of ROOM_SOURCES) {
       if (peer.visibleTracks[source]) this.callbacks.onTrack?.(peer.id, source, null);
     }
