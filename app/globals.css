@@ -67,7 +67,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .landing-header nav a, .landing-footer > a:last-child { color: var(--studio-muted); }
 .landing-header nav a:hover, .landing-footer > a:last-child:hover { color: var(--cream); }
 
-.landing-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 38%); align-items: center; gap: clamp(32px, 5vw, 76px); padding: clamp(62px, 10vw, 144px) 0 clamp(52px, 8vw, 103px); }
+.landing-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(248px, 31%); align-items: center; gap: clamp(32px, 5vw, 76px); padding: clamp(62px, 10vw, 144px) 0 clamp(52px, 8vw, 103px); }
 .landing-intro { min-width: 0; }
 .landing-intro h1 { margin: 0; font: 400 clamp(88px, 13vw, 191px)/.78 var(--font-display); letter-spacing: -.035em; }
 .landing-intro em { display: block; color: var(--accent); font-weight: 400; }
@@ -75,10 +75,10 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .landing-intro .landing-source { max-width: 48ch; margin-top: 14px; font-size: 14px; }
 .landing-source a { color: var(--cream); text-decoration: underline; text-underline-offset: .2em; }
 .landing-source a:hover { color: var(--accent); }
-.hero-actions { display: grid; gap: clamp(10px, 1vw, 15px); padding: clamp(16px, 2vw, 30px); background: var(--studio-panel); border-radius: 28px; }
-.landing .hero-actions > a[data-slot="button"] { position: relative; min-height: clamp(56px, 5.3vw, 80px); padding-inline: 42px; border-radius: 16px; justify-content: center; font-size: clamp(17px, 1.55vw, 23px); }
+.hero-actions { display: grid; gap: 10px; padding: 18px; background: var(--studio-panel); border-radius: 22px; }
+.landing .hero-actions > a[data-slot="button"] { position: relative; min-height: clamp(48px, 4vw, 54px); padding-inline: 36px; border-radius: 12px; justify-content: center; font-size: clamp(16px, 1.25vw, 17px); }
 .hero-actions > a svg { position: absolute; right: clamp(14px, 1.5vw, 22px); width: 1em; height: 1em; }
-.hero-actions p { color: var(--studio-muted); margin: 3px 0 0; text-align: center; font-size: clamp(12px, 1vw, 14px); line-height: 1.5; }
+.hero-actions p { color: var(--studio-muted); margin: 3px 0 0; text-align: center; font-size: 12px; line-height: 1.5; }
 
 .landing-workflow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(30px, 9vw, 121px); padding: clamp(24px, 4vw, 56px); background: var(--studio-panel); border-radius: clamp(20px, 3vw, 36px); scroll-margin-top: 18px; }
 .landing-workflow h2 { margin: 0; font: 400 clamp(50px, 6.4vw, 77px)/.91 var(--font-display); letter-spacing: -.022em; }
@@ -102,7 +102,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   .landing-header .brand { font-size: 36px; }
   .landing-hero { grid-template-columns: minmax(0, 1fr); padding-block: 59px 42px; gap: 28px; }
   .landing-intro h1 { font-size: clamp(82px, 15vw, 126px); }
-  .hero-actions { width: min(100%, 490px); justify-self: center; }
+  .hero-actions { width: min(100%, 360px); justify-self: center; }
   .landing-workflow { gap: 24px; }
 }
 @media (max-width: 530px) {
