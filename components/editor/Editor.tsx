@@ -15,7 +15,7 @@ import { Brand } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Progress } from "@/components/ui/progress";
+import { ProgressToast } from "@/components/ui/progress-toast";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { exportFormats, exportResolutions, exportSize, type ExportFormat, type ExportResolution, type OutputAspect } from "@/lib/editor/export-settings";
@@ -254,6 +254,7 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
     pause();
     setPlacementDraft(null);
     setEditingPlacement(false);
+    setExportOpen(false);
     setProgress(0);
     setNotice(null);
     try {
@@ -280,7 +281,10 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
       setNotice({ type: "success", text: `${result.extension.toUpperCase()} download started.` });
       setExportOpen(false);
     } catch (error) {
-      if (!request.signal.aborted) setNotice({ type: "error", text: error instanceof Error ? error.message : "The export couldn’t finish." });
+      if (!request.signal.aborted) {
+        setNotice({ type: "error", text: error instanceof Error ? error.message : "The export couldn’t finish." });
+        setExportOpen(true);
+      }
     } finally {
       exportRequest.current = null;
       if (!request.signal.aborted || request.signal.reason === "user-cancelled") setProgress(null);
@@ -301,18 +305,15 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
         <Button variant="bare" type="button" className={styles.iconButton} onClick={leave} title={backLabel} aria-label={backLabel}><ArrowLeft size={19} /></Button>
         <Input unstyled className={styles.title} value={title} aria-label="Project title" onChange={(event) => setTitle(event.target.value)} onBlur={saveTitle} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} maxLength={100} />
         <div className={styles.headerRight}>
-          {callControl}
           <span className={styles.saveStatus} data-error={storageError || undefined}><span />{storageError ? "Edits could not be saved" : "Saved on this device"}</span>
           <RawFilesButton projectId={project.id} title={title} pendingTracks={pendingTracks} disabled={isExporting} />
-          <Popover open={exportOpen} onOpenChange={(open) => { if (open || !exportRequest.current) setExportOpen(open); }}>
+          <Popover open={exportOpen} onOpenChange={setExportOpen}>
             <PopoverTrigger asChild>
-              <Button variant="bare" type="button" className={styles.exportButton} disabled={!canExport} title={missingBackdrop ? "Choose a background image before exporting" : undefined}>
+              <Button variant="bare" type="button" className={styles.exportButton} disabled={!canExport || isExporting} title={missingBackdrop ? "Choose a background image before exporting" : undefined}>
                 <ArrowDownToLine size={16} /> Export <ChevronDown size={14} />
               </Button>
             </PopoverTrigger>
-            <PopoverContent className={styles.exportPanel} aria-label="Export settings" align="end" sideOffset={11} collisionPadding={12}
-              onInteractOutside={(event) => { if (exportRequest.current) event.preventDefault(); }}
-              onEscapeKeyDown={(event) => { if (exportRequest.current) event.preventDefault(); }}>
+            <PopoverContent className={styles.exportPanel} aria-label="Export settings" align="end" sideOffset={11} collisionPadding={12}>
               <div className={styles.popoverHeader}><div><h2>Export video</h2><p>{format ?? "Video"} · {formatTime(safeEnd - edit.startMs)} · 30 fps</p></div><ArrowDownToLine size={20} /></div>
               <fieldset className={styles.exportOptions} disabled={isExporting}>
                 <div className={styles.exportOption}><span>Resolution</span>
@@ -345,29 +346,22 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
               </fieldset>
               {pendingTracks > 0 && <p className={styles.exportHelp}>Export includes the tracks currently in the timeline.</p>}
               <p className={styles.exportHelp}>{formats?.length === 0 ? "Open this project in desktop Chrome or Edge to export." : "Keep this tab visible while your browser exports."}</p>
-              {isExporting ? (
-                <><Progress className={styles.progress} aria-label="Export progress" max={100} value={progress} />
-                  <div className={styles.exportProgress}><span>{progress < 100 ? `Exporting ${progress}%` : "Finalizing file…"}</span><Button variant="bare" type="button" onClick={() => exportRequest.current?.abort("user-cancelled")}>Cancel</Button></div></>
-              ) : <Button variant="bare" type="button" className={styles.exportSubmit} onClick={() => void startExport()} disabled={!format || !canExport}><ArrowDownToLine size={16} /> Download {format ?? "video"}</Button>}
+              <Button variant="bare" type="button" className={styles.exportSubmit} onClick={() => void startExport()} disabled={!format || !canExport}><ArrowDownToLine size={16} /> Download {format ?? "video"}</Button>
               {notice?.type === "error" && <p className={styles.exportError} role="alert">{notice.text}</p>}
             </PopoverContent>
           </Popover>
         </div>
       </header>
+      {callControl}
 
-      {(pendingTracks > 0 || preparingSources) && (
-        <div className={styles.sourceProgress}>
-          <div role="status">
-            <strong>{pendingTracks > 0 ? "Receiving guest footage" : "Preparing local tracks"}</strong>
-            <span>{pendingTracks > 0
-              ? `${guestCount - pendingTracks} of ${guestCount} guest uploads received${interrupted ? ` · ${interrupted} interrupted` : ""}`
-              : loadingTracks ? "Reading your recording" : `${ready + failed} of ${project.tracks.length} tracks checked`}</span>
-          </div>
-          <Progress aria-label={pendingTracks > 0 ? "Guest upload progress" : "Local track loading progress"}
-            value={pendingTracks > 0 ? guestCount - pendingTracks : loadingTracks ? null : ready + failed}
-            max={pendingTracks > 0 ? guestCount : Math.max(1, project.tracks.length)} />
-        </div>
-      )}
+      {pendingTracks > 0 && <ProgressToast title="Receiving guest footage"
+        detail={`${guestCount - pendingTracks} of ${guestCount} guest uploads received${interrupted ? ` · ${interrupted} interrupted` : ""}`}
+        value={guestCount - pendingTracks} max={guestCount} />}
+      {preparingSources && <ProgressToast title="Preparing local tracks"
+        detail={loadingTracks ? "Reading your recording" : `${ready + failed} of ${project.tracks.length} tracks checked`}
+        value={loadingTracks ? null : ready + failed} max={Math.max(1, project.tracks.length)} />}
+      {progress !== null && <ProgressToast title="Exporting video" detail={progress < 100 ? `${progress}%` : "Finalizing file…"}
+        value={progress} cancel={{ label: "Cancel export", run: () => exportRequest.current?.abort("user-cancelled") }} />}
 
       <div className={styles.workspace}>
         <div className={styles.monitor}>
@@ -377,10 +371,10 @@ export default function CoworkEditor({ project, onBack, backLabel = "Back to pro
               {editingPlacement && ready > 0 && <PlacementOverlay key={cut.timeMs} tiles={tiles} tones={tones} selected={activePlacement} onSelect={setSelectedPlacement}
                 onDraft={(draft) => setPlacementDraft(draft && { ...draft, cutTime: cut.timeMs })}
                 onCommit={({ key, placement }) => commitPlacement(key, placement)} />}
-              {!ready && <div className={styles.emptyPreview}>
-                {failed ? <Circle size={27} /> : pendingTracks || preparingSources ? null : <Clapperboard size={27} />}
-                <strong>{failed ? "Sources couldn’t open" : pendingTracks || preparingSources ? "Preparing your tracks" : "No tracks yet"}</strong>
-                <span>{failed ? "Try opening this project in desktop Chrome or Edge." : pendingTracks ? "Incoming tracks will appear here as they arrive." : project.tracks.length ? "Reading the recording from this browser." : "A recorded source will appear here."}</span>
+              {!ready && (failed > 0 || (!pendingTracks && !preparingSources)) && <div className={styles.emptyPreview}>
+                {failed ? <Circle size={27} /> : <Clapperboard size={27} />}
+                <strong>{failed ? "Sources couldn’t open" : "No tracks yet"}</strong>
+                <span>{failed ? "Try opening this project in desktop Chrome or Edge." : "A recorded source will appear here."}</span>
               </div>}
             </div>
           </div>

@@ -46,6 +46,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
   const live = useRef<Sources>({});
   const generation = useRef(0);
   const acquiring = useRef(false);
+  const screenGeneration = useRef(0);
 
   const [framing, setFraming] = useState(readFraming);
   const framingRef = useRef(framing);
@@ -58,7 +59,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
       framed.current = frameCamera(input, () => framingRef.current, () => {
         if (cameraInput.current !== input) return;
         disable("camera");
-        onError("Camera framing stopped. Reset framing and enable your camera to try again.");
+        onError("Camera framing stopped. Switch off Mirror and set zoom to 1× to try again.");
       });
     }
     return framed.current?.track ?? input;
@@ -75,7 +76,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
       if (camera !== live.current.camera) publish({ ...live.current, camera });
     } catch {
       disable("camera");
-      onError("Camera framing is unavailable. Reset framing to use your camera.");
+      onError("Camera framing is unavailable. Switch off Mirror and set zoom to 1× to use your camera.");
     }
   }
 
@@ -102,6 +103,11 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
     }
     track?.stop();
     publish(next);
+  }
+
+  function stopScreen() {
+    screenGeneration.current++;
+    if (live.current.screen) disable("screen");
   }
 
   function clear() {
@@ -157,6 +163,8 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
 
     acquiring.current = true;
     const requestGeneration = generation.current;
+    const screenRequest = screenGeneration.current;
+    const cancelled = () => requestGeneration !== generation.current || (device === "screen" && screenRequest !== screenGeneration.current);
     setBusy(device);
     try {
       const stream = device === "screen"
@@ -169,7 +177,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
             || !(cause instanceof Error) || cause.name !== "OverconstrainedError") throw cause;
           return navigator.mediaDevices.getUserMedia({ video: videoConstraints(captureProfiles[0], "camera"), audio: false });
         });
-      if (requestGeneration !== generation.current) {
+      if (cancelled()) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
@@ -180,9 +188,9 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
       }
       if (device === "screen" && quality.id !== "auto") {
         await track.applyConstraints(videoConstraints(quality, "screen", track)).catch(() => {
-          if (requestGeneration === generation.current) onError("The shared screen kept its available resolution.");
+          if (!cancelled()) onError("The shared screen kept its available resolution.");
         });
-        if (requestGeneration !== generation.current) {
+        if (cancelled()) {
           stream.getTracks().forEach((source) => source.stop());
           return;
         }
@@ -202,7 +210,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
       track.addEventListener("ended", () => disable(device, track), { once: true });
       publish(next);
     } catch (error) {
-      if (requestGeneration !== generation.current) return;
+      if (cancelled()) return;
       if (device === "camera") disable("camera");
       const label = device === "screen" ? "screen share" : device;
       onError(error instanceof DOMException && error.name === "NotAllowedError"
@@ -233,5 +241,5 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
 
   function cameraSettings() { return cameraInput.current?.getSettings(); }
 
-  return { sources, busy, quality, cameraSettings, framing, changeFraming, chooseQuality, enable, toggle, clear };
+  return { sources, busy, quality, cameraSettings, framing, changeFraming, chooseQuality, enable, toggle, stopScreen, clear };
 }

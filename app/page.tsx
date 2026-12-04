@@ -50,9 +50,7 @@ export default function Home() {
         <div className="hero-actions">
           <Button asChild><Link href="/studio">Start a room <ArrowRight size={18} /></Link></Button>
           <Button asChild variant="outline"><Link href="/studio?mode=solo">Record solo <ArrowRight size={16} /></Link></Button>
-          <div className="hero-join">
-            <Button asChild variant="outline"><Link href="/studio?mode=join">Join with a code <ArrowRight size={16} /></Link></Button>
-          </div>
+          <Button asChild variant="outline"><Link href="/studio?mode=join">Join with a code <ArrowRight size={16} /></Link></Button>
           <p>Free to use. Your footage stays on your devices.</p>
         </div>
       </section>

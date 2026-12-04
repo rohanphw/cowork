@@ -61,7 +61,7 @@ Set the relay variables on that server and run `npm run check:call -- --relay` t
 
 1. Open the production URL in desktop Chrome or Edge. Start a room with the camera or microphone enabled.
 2. Open the invite on a second device on a different network, such as a mobile hotspot. Admit the guest and confirm both participants can see and hear each other.
-3. Record a short take and stop as the host. Wait for **Safe to close** on the guest’s screen, then play the guest’s track in the host’s editor.
+3. Record a short take and stop as the host. Wait for **The host received your tracks** on the guest’s screen, then play the guest’s track in the host’s editor.
 
 If **Start a room** returns a signaling error, verify the Redis URL and full-access token, the room key, and their **Production** scope, then redeploy. If admission succeeds but the participant shows **Call unavailable**, check the relay credentials, advertised address, listener ports, and relay port range. A successful room poll confirms signaling only.
 

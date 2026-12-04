@@ -15,5 +15,5 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   await connection();
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en"><body><div id="operation-progress" role="region" aria-label="Operation progress" />{children}</body></html>;
 }

@@ -15,7 +15,6 @@
 }
 .notice p { display: flex; justify-content: space-between; gap: 7px; margin: 0 20px 5px 0; }
 .notice[data-error] p { color: var(--error); }
-.notice button:not(.dismiss) { margin-top: 6px; min-height: 26px; }
 .dismiss { position: absolute; top: 8px; right: 7px; padding: 4px; border: 0; border-radius: 4px; background: var(--button-fill); color: inherit; }
 @media (max-width: 620px) {
   .rawFiles > button { padding-inline: 7px; }

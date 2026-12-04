@@ -6,7 +6,7 @@
   gap: 9px;
   padding: 0 16px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   font-weight: 650;
   line-height: 1.2;
   white-space: nowrap;
@@ -24,7 +24,7 @@
 .input, .selectTrigger {
   min-width: 0;
   border: 1px solid var(--control-line);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--studio-panel);
   color: var(--cream);
   font: inherit;
@@ -51,8 +51,8 @@
 .selectTrigger [data-slot="select-value"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .selectTrigger[data-placeholder] { color: var(--studio-muted); }
 .selectContent, .popoverContent, .dialogContent {
-  border: 1px solid var(--control-line);
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
   background: var(--studio-panel);
   color: var(--cream);
   box-shadow: 0 12px 34px #0008;

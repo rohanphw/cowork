@@ -224,9 +224,11 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       try {
         if (!retry) {
           const sealed = sealRecording(durationMs);
-          if (project.owner !== "guest" || !activeRoom.current) {
+          if (!activeRoom.current) {
             restoringDevices.current = undefined;
             local.clear();
+          } else if (project.owner === "host") {
+            local.stopScreen();
           }
           await sealed.catch((cause) => captureFailed(project, cause instanceof Error ? cause : new Error("Some footage could not be saved.")));
         }
@@ -511,7 +513,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     adopt(connection);
     // Preserve the intended devices while recovery or a permission prompt is pending.
     const stopping = connection.role === "host" && saved.intent?.type === "stop" && saved.intent.id === project?.id;
-    restoringDevices.current = stopping ? [] : saved.devices;
+    restoringDevices.current = stopping ? saved.devices?.filter((device) => device !== "screen") : saved.devices;
     captureIntent.current = saved.intent;
     if (saved.stage) rememberStage(saved.stage.layout, saved.stage.focusPeerId, saved.stage.hideNames);
     persistSession(connection, project?.id);
@@ -519,9 +521,8 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       if (project) await restoreProject(project, connection, saved);
       if (activeRoom.current !== connection) return;
       if (connection.snapshot.participants.find((person) => person.id === connection.participantId)?.status !== "approved") return;
-      if (stopping) return;
       if (!saved.devices && project && !project.closed) setError("Reconnected to this take. Turn on the devices you want to keep recording.");
-      if (saved.devices?.includes("screen")) setError("Reconnected. Share your screen again to resume screen sharing.");
+      if (!stopping && saved.devices?.includes("screen")) setError("Reconnected. Share your screen again to resume screen sharing.");
       for (const device of ["camera", "microphone"] as const) {
         if (activeRoom.current !== connection) return;
         if (restoringDevices.current?.includes(device)) await local.enable(device);

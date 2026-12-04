@@ -1,7 +1,7 @@
 .editor, .exportPanel {
-  --surface: #0a0a0c;
+  --surface: var(--studio-panel);
   --surface-raised: #151518;
-  --line: #343439;
+  --line: var(--studio-line);
   --muted: #aaaab0;
   --ink: #f7f7f5;
   --accent: #ff7059;
@@ -37,7 +37,7 @@
 .title {
   color: var(--ink);
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   padding: 7px 8px;
   min-width: 0;
   width: min(30vw, 340px);
@@ -53,7 +53,7 @@
   color: #130906;
   background: var(--accent);
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   padding: 8px 12px;
   min-height: 36px;
   display: inline-flex;
@@ -71,7 +71,7 @@
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--control-line);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   box-shadow: 0 18px 40px #0008;
 }
 .popoverHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -84,14 +84,8 @@
 .exportHelp + .exportHelp { margin-top: 5px; }
 .exportSubmit { width: 100%; margin-top: 12px; }
 .exportError { margin: 10px 0 0; color: var(--error); font-size: 12px; }
-.progress { margin-top: 10px; }
-.exportProgress { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); }
-.exportProgress button { border: 0; color: var(--cream); border-radius: 4px; background: var(--button-fill); padding: 4px; }
 
-.sourceProgress { display: grid; gap: 7px; padding: 11px clamp(11px, 2vw, 24px); border-bottom: 1px solid var(--line); background: var(--surface); }
-.sourceProgress > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
-.sourceProgress span { color: var(--muted); font-size: 12px; }
-.workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 27%); min-height: 485px; }
+.workspace { margin: 8px clamp(6px, 1vw, 18px); gap: 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 27%); min-height: 485px; }
 .monitor { min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; padding: 9px 21px 4px; }
 .transport, .timelineBar { display: flex; justify-content: space-between; align-items: center; }
 .monitorSurface { display: grid; place-items: center; padding: 7px 0; }
@@ -203,7 +197,7 @@
 .play { border: 0; background: var(--button-selected); color: var(--button-ink); }
 .play:hover:not(:disabled) { background: white; }
 
-.inspector { max-height: min(62svh, 660px); overflow-y: auto; background: var(--surface); border-left: 1px solid var(--line); }
+.inspector { border-radius: var(--radius-panel); max-height: min(62svh, 660px); overflow-y: auto; background: var(--surface); }
 .inspectorNav {
   position: sticky;
   z-index: 5;
@@ -327,7 +321,7 @@
 .audioTrackName output { color: var(--muted); font: 500 10px/1.25 var(--font-body, sans-serif); }
 .muted { color: var(--muted); font-size: 12px; }
 
-.timeline { border-top: 1px solid var(--line); background: var(--surface); }
+.timeline { margin: 12px clamp(6px, 1vw, 18px); border-radius: var(--radius-panel); background: var(--surface); }
 .timelineBar { gap: 12px; min-height: 48px; padding: 6px 24px; border-bottom: 1px solid var(--line); }
 .timelineBar h2 { margin: 0; display: flex; align-items: center; gap: 8px; font: 700 19px/1.2 var(--font-body); }
 .timelineBar h2 svg { color: var(--muted); }
@@ -411,7 +405,7 @@
   .workspace { display: block; min-height: 0; }
   .monitor { padding: 8px 11px; }
   .canvasFrame { width: min(100%, calc(420px * var(--preview-ratio))); }
-  .inspector { max-height: none; border-top: 1px solid var(--line); border-left: 0; }
+  .inspector { border-radius: var(--radius-panel); max-height: none; border-top: 1px solid var(--line); border-left: 0; }
   .inspectorBody { padding: 10px 11px; }
   .layoutOptions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .layoutOptions button { flex-direction: column; justify-content: center; padding: 4px 3px; text-align: center; }

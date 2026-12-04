@@ -1,5 +1,5 @@
 export type CameraFraming = { zoom: number; x: number; y: number; mirror: boolean };
-export const defaultFraming: CameraFraming = { zoom: 1, x: 0, y: 0, mirror: false };
+export const defaultFraming: CameraFraming = { zoom: 1, x: 0, y: 0, mirror: true };
 export const framingKey = "cowork.camera-framing";
 
 export function readFraming(): CameraFraming {

@@ -3,7 +3,7 @@
 import { Archive, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
+import { ProgressToast } from "@/components/ui/progress-toast";
 import styles from "./raw-files.module.css";
 
 export function RawFilesButton({ projectId, title, pendingTracks, disabled }: {
@@ -74,11 +74,8 @@ export function RawFilesButton({ projectId, title, pendingTracks, disabled }: {
         <Archive size={16} aria-hidden="true" /><span className={styles.label}>Download originals</span>
       </Button>
       {progress !== null && (
-        <div className={styles.notice}>
-          <p role="status">Packaging originals <span>{progress}%</span></p>
-          <Progress value={progress} aria-label="Packaging originals" />
-          <Button variant="ghost" size="sm" onClick={() => operation.current?.abort()}>Cancel</Button>
-        </div>
+        <ProgressToast title="Packaging originals" detail={`${progress}%`} value={progress}
+          cancel={{ label: "Cancel download", run: () => operation.current?.abort() }} />
       )}
       {notice && (
         <div className={styles.notice} data-error={notice.error || undefined}>

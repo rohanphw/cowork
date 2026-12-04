@@ -63,7 +63,14 @@ async function createHost(name) {
   assert.equal(session.code, created.code);
   assert.equal(session.participantId, created.participantId);
   hosts.push({ page, session });
+  const people = button(page, "People and room controls");
+  await people.waitFor();
+  assert.equal(await people.getAttribute("aria-expanded"), "false");
+  const stage = page.locator(".room-main");
+  const wide = await stage.boundingBox();
+  await people.click();
   const code = await page.locator(".room-code code").innerText();
+  assert.ok((await stage.boundingBox()).width < wide.width);
   return { page, code };
 }
 
@@ -73,6 +80,7 @@ async function admit(host, guest, code, name) {
   await button(guest, "Request to join").click();
   await button(host, `Approve ${name}`).click();
   await button(guest, "Enable camera").waitFor();
+  assert.equal(await button(guest, "People and room controls").getAttribute("aria-expanded"), "false");
 }
 
 async function enableDevices(page) {
@@ -269,7 +277,10 @@ try {
     const zoom = page.getByRole("slider", { name: "Camera zoom" });
     await zoom.press("ArrowRight");
     await button(page, "Align bottom left").click();
+    assert.equal(await button(page, "Mirror").getAttribute("aria-pressed"), "true");
     await button(page, "Mirror").click();
+    assert.equal(await button(page, "Mirror").getAttribute("aria-pressed"), "false");
+    await button(page, "Reset camera framing").click();
     assert.equal(await button(page, "Mirror").getAttribute("aria-pressed"), "true");
     await zoom.press("Escape");
   }
@@ -348,6 +359,7 @@ try {
 
   const blocked = await participant("blocked");
   await admit(host, blocked, code, "Blocked guest");
+  await button(blocked, "People and room controls").click();
   await blocked.getByText(/Call unavailable/).first().waitFor({ timeout: 30_000 });
   assert.equal(await blocked.locator(".participant-tile:not(.participant-self) video, audio").count(), 0);
   await button(host, "Remove Blocked guest").click();
@@ -368,7 +380,11 @@ try {
   await Promise.all([verifyMedia(host), verifyMedia(guest)]);
   await host.evaluate(() => {
     window.roomAudio = document.querySelector("audio");
-    navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      window.testScreenTracks = stream.getTracks();
+      return stream;
+    };
   });
   await button(host, "Share screen").click();
   await guest.waitForFunction(() => document.querySelector(".room-shared video")?.videoWidth > 0);
@@ -390,15 +406,31 @@ try {
   const captureCount = await host.evaluate(() => window.testCaptureTracks.length);
   await delay(1200);
   assert.equal(await host.locator(".clock-save-error time").innerText(), cutoff);
-  assert.ok(await host.evaluate(() => window.testCaptureTracks.every((t) => t.readyState === "ended")));
+  assert.ok(await host.evaluate(() => window.testScreenTracks.length === 2 && window.testScreenTracks.every((t) => t.readyState === "ended")));
   await button(host, "Retry save").click();
+  await host.evaluate(() => {
+    window.observedProgress = [];
+    const stack = document.querySelector("#operation-progress");
+    new MutationObserver(() => {
+      for (const bar of stack.querySelectorAll('[role="progressbar"]')) {
+        const name = bar.getAttribute("aria-label");
+        if (window.observedProgress.includes(name)) continue;
+        const bounds = stack.getBoundingClientRect();
+        if (getComputedStyle(stack).position === "fixed" && Math.abs(innerWidth - bounds.right) <= 24
+          && Math.abs(innerHeight - bounds.bottom) <= 24 && !stack.querySelector('[aria-label*="Dismiss"]')) {
+          window.observedProgress.push(name);
+        }
+      }
+    }).observe(stack, { childList: true, subtree: true });
+  });
   await host.getByRole("alertdialog").getByRole("button", { name: "Open editor" }).click();
   await button(host, "Back to room").waitFor();
   const attempts = await host.evaluate(() => window.closeAttempts);
   assert.ok(attempts.length >= 2 && attempts.every((duration) => duration === attempts[0]));
   assert.equal(await host.evaluate(() => window.testCaptureTracks.length), captureCount);
-  assert.ok(await host.evaluate(() => window.testCaptureTracks.length >= 4 && window.testCaptureTracks.every((t) => t.readyState === "ended")));
-  await guest.getByText(/Safe to close/).waitFor();
+  assert.ok(await host.evaluate(() => ["audio", "video"].every((kind) =>
+    window.testCaptureTracks.some((t) => !window.testScreenTracks.includes(t) && t.kind === kind && t.readyState === "live"))));
+  await guest.getByText(/The host received your tracks/).waitFor();
   const [originals, received] = await Promise.all([recordingDigests(guest), recordingDigests(host)]);
   assert.deepEqual(new Set(originals.map((t) => t.kind)), new Set(["camera", "microphone"]));
   for (const track of originals) {
@@ -411,12 +443,19 @@ try {
   assert.ok(hostTracks.every((track) => track.bytes > 0 && track.complete));
   assert.ok(await host.evaluate(() => window.roomAudio?.srcObject && !window.roomAudio.paused
     && window.roomAudio === document.querySelector("audio")));
+  await button(host, "Mute call microphone").waitFor();
+  await guest.waitForFunction(() => !document.querySelector(".room-shared video"));
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+  const fold = host.getByRole("button", { name: /Live call/ });
+  await fold.click();
+  assert.equal(await host.locator("#editor-cameras").isVisible(), false);
+  await fold.click();
+  await button(host, "Turn call camera off").click();
+  await guest.waitForFunction(() => !document.querySelector(".participant-tile:not(.participant-self) video"));
+  await button(host, "Enable call camera").click();
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+  await button(host, "Mute call microphone").click();
   await button(host, "Enable call microphone").waitFor();
-  await guest.waitForFunction(() => !document.querySelector(".participant-tile:not(.participant-self) video")
-    && !document.querySelector(".room-shared video"));
-  assert.ok(await host.evaluate(() => window.testPeers.filter((p) => p.connectionState === "connected")
-    .every((p) => p.getTransceivers().every(({ sender }, i) => i === 1
-      ? !window.testCaptureTracks.includes(sender.track) : !sender.track))));
   // A temporary sender failure must recover without another device toggle.
   await host.evaluate(() => {
     const peer = window.testPeers.find((p) => p.connectionState === "connected");
@@ -432,7 +471,18 @@ try {
   await button(host, "Enable call microphone").click();
   await waitForMicrophone(guest, (s) => s.totalAudioEnergy - muted.totalAudioEnergy >= .002,
     "The re-enabled editor microphone must deliver fresh audio.", 15_000);
-  assert.equal(await guest.locator(".participant-tile:not(.participant-self) video").count(), 0);
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+  assert.deepEqual(await recordingDigests(host), received);
+
+  await button(host, "Export").click();
+  await host.getByRole("button", { name: /^Download (MP4|WebM)$/i }).click();
+  const exporting = host.getByRole("progressbar", { name: "Exporting video" });
+  await exporting.waitFor();
+  await host.keyboard.press("Escape");
+  await host.getByLabel("Project title").click();
+  assert.ok(await exporting.isVisible(), "Export progress must stay visible after Escape and outside clicks.");
+  await button(host, "Cancel export").click();
+  await exporting.waitFor({ state: "detached" });
 
   for (const kind of ["originals", "video"]) {
     if (kind === "video") await button(host, "Export").click();
@@ -447,20 +497,24 @@ try {
     for await (const bytes of stream) size += bytes.length;
     assert.ok(size > 0);
   }
+  for (const task of ["Preparing local tracks", "Packaging originals", "Exporting video"]) {
+    assert.ok(await host.evaluate((name) => window.observedProgress.includes(name), task), `Missing progress toast: ${task}`);
+  }
+  await host.locator('#operation-progress [role="progressbar"]').waitFor({ state: "detached" });
   await button(host, "Back to room").click();
+  await button(host, "Turn camera off").click();
   await button(host, "Record").click();
   await guest.locator(".clock-recording").waitFor();
   await button(host, "Stop recording").click();
   await host.reload();
   await host.getByRole("alertdialog").getByRole("button", { name: "Record again" }).click();
   await button(host, "Enable camera").waitFor();
-  await button(host, "Enable microphone").waitFor();
+  await button(host, "Mute microphone").waitFor();
   await button(host, "Share screen").waitFor();
-  await guest.getByText(/Safe to close/).waitFor();
+  await guest.getByText(/The host received your tracks/).waitFor();
 
   await button(guest, "Leave room").click();
   await host.waitForFunction(() => document.querySelector(".side-count")?.textContent === "1/5");
-  await button(host, "Enable microphone").click();
   await button(host, "Mute microphone").waitFor();
   assert.ok(await button(host, "Record").isEnabled(), "A completed guest leaving must release the host for the next take.");
   await host.reload();
@@ -492,10 +546,11 @@ try {
   await button(other.page, "Stop recording").click();
   await button(other.page, "Record again").click();
   await guest.getByText(/Recording transfer incomplete/).waitFor();
-  assert.equal(await guest.getByText(/Safe to close/).count(), 0);
+  assert.equal(await guest.getByText(/The host received your tracks/).count(), 0);
   await other.page.getByText("Incomplete transfer", { exact: true }).waitFor();
 
   const solo = await participant(mode, "2160p");
+  await solo.addInitScript(() => localStorage.setItem("cowork.camera-framing", JSON.stringify({ zoom: 1, x: 0, y: 0, mirror: false })));
   await solo.goto(new URL("/studio?mode=solo", origin).href);
   await solo.evaluate(() => {
     const Recorder = window.MediaRecorder;
@@ -540,7 +595,7 @@ try {
   await solo.getByRole("heading", { name: "Recording incomplete" }).waitFor();
   assert.equal(await solo.getByRole("heading", { name: "Recording saved" }).count(), 0);
   assert.deepEqual(policyViolations, []);
-  console.log(`Passed ${mode} mesh calls, entry retries, stalled media, one-sided ICE restart, pause/stop across host refresh, guest delivery and departure, capture failures, final-save retry, 4K framing bitrate, editor audio and invite checks.`);
+  console.log(`Passed ${mode} mesh calls, entry retries, stalled media, one-sided ICE restart, pause/stop across host refresh, guest delivery and departure, capture failures, final-save retry, 4K framing bitrate, editor call continuity, camera and microphone toggles, and invite checks.`);
 } finally {
   try {
     for (const { page, session } of hosts) {

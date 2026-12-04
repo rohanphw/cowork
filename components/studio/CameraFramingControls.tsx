@@ -15,7 +15,7 @@ const positions = [
 
 export function CameraFramingControls({ local }: { local: StudioModel["local"] }) {
   const { framing, changeFraming } = local;
-  const changed = framing.zoom !== 1 || framing.mirror || framing.x !== 0 || framing.y !== 0;
+  const changed = framing.zoom !== 1 || framing.mirror !== defaultFraming.mirror || framing.x !== 0 || framing.y !== 0;
   return <Popover>
     <PopoverTrigger asChild>
       <Button variant="bare" className="camera-settings-trigger" aria-label="Camera framing" title="Camera framing">
