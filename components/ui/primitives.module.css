@@ -5,7 +5,7 @@
   justify-content: center;
   gap: 9px;
   padding: 0 16px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 6px;
   font-weight: 650;
   line-height: 1.2;
@@ -14,16 +14,13 @@
 }
 .button:not(.bare).regular { min-height: 40px; }
 .button:not(.bare).small { min-height: 34px; padding-inline: 10px; font-size: 12px; }
-.primary { background: var(--action-fill); color: var(--ink); }
+.primary { background: var(--action-fill); color: var(--button-ink); }
 .primary:hover:not(:disabled) { background: var(--action-hover); }
-.destructive { background: var(--error); color: var(--ink); }
+.destructive { background: var(--error); color: var(--button-ink); }
 .destructive:hover:not(:disabled) { background: #ffa1a6; }
-.button:not(.bare).secondary { border-color: var(--control-line); background: var(--studio-raised); color: var(--cream); }
-.button:not(.bare).secondary:hover:not(:disabled) { background: #232327; border-color: var(--studio-muted); }
-.button:not(.bare).outline { border-color: var(--control-line); background: transparent; }
-.outline:hover:not(:disabled), .ghost:hover:not(:disabled) { background: var(--studio-raised); }
-.ghost { background: transparent; }
-
+.secondary, .outline, .ghost, :where(.bare) { background: var(--button-fill); color: var(--cream); }
+.secondary:hover:not(:disabled), .outline:hover:not(:disabled), .ghost:hover:not(:disabled) { background: var(--button-hover); }
+.button:disabled { filter: grayscale(.7) brightness(.69); }
 .input, .selectTrigger {
   min-width: 0;
   border: 1px solid var(--control-line);
@@ -34,8 +31,11 @@
 }
 .input { min-height: 40px; padding: 8px 10px; }
 .input::placeholder { color: var(--studio-muted); }
-.input:disabled, .selectTrigger:disabled { cursor: not-allowed; opacity: .55; }
+.input:disabled { cursor: not-allowed; opacity: .55; }
+.selectTrigger:disabled { cursor: not-allowed; filter: brightness(.69); }
 .selectTrigger {
+  background: var(--button-fill);
+  border: 0;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
@@ -46,7 +46,7 @@
   white-space: nowrap;
 }
 .selectTrigger[data-size="sm"] { min-height: 30px; font-size: 12px; }
-.selectTrigger:hover:not(:disabled), .selectTrigger[data-state="open"] { border-color: var(--studio-muted); }
+.selectTrigger:hover:not(:disabled), .selectTrigger[data-state="open"] { background: var(--button-hover); }
 .selectTrigger svg { flex: 0 0 auto; color: var(--studio-muted); }
 .selectTrigger [data-slot="select-value"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .selectTrigger[data-placeholder] { color: var(--studio-muted); }

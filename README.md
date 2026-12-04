@@ -28,13 +28,15 @@ npm start
 
 ## Record and edit
 
-Choose **Record solo** to capture your own camera, microphone, or screen without a room. Stop opens the take in the same local editor.
+Choose **Record solo** to capture your own camera, microphone, or screen without a room. After stopping, choose **Open editor** to edit the saved take or **Record again** to set up another.
 
 Create a room, share its invite code, and approve guests. Each participant turns on the sources they want to record. A room supports one screen share at a time. The host can change the live layout while recording, and those switches become editable cuts.
 
+The sliders button beside **Camera** opens your framing controls. Zoom in, choose an alignment, or mirror your image. Other participants and your saved camera track see the same framing.
+
 Each participant can choose **Capture quality** before recording. The default requests the best supported capture, with manual choices from 720p to 4K. The studio displays the resolution the browser grants for each active video source.
 
-Stop opens the host’s editor while any remaining tracks arrive. Guests can close the room once they see **Safe to close**. If they disconnect while sending, reopening the invite in the same browser can resume transfer while room credentials are still valid. Guests can download their originals after the take or reopen their local copy from **My projects** in the same browser.
+Stopping releases the host’s camera, microphone, and screen share. The host can open the editor while guest tracks arrive or choose **Record again** to return to setup. Guests can close the room once they see **Safe to close**. If they disconnect while sending, reopening the invite in the same browser can resume transfer while room credentials are still valid. Guests can download their originals after the take or reopen their local copy from **My projects** in the same browser.
 
 The editor supports timeline seeking, in and out trims, layout cuts, focus and picture-in-picture controls, zoom, and a per-track audio mix. Set a solid, gradient, or local image background and adjust padding, corner radius, shadow, and image blur. Each video source has independent mirror, vertical flip, rotation, fit, zoom, and pan controls. Edits and background images stay in the browser.
 

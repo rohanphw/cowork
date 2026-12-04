@@ -8,6 +8,7 @@ interface RecorderOptions {
   clockOffsetMs?: number;
   startedAt?: number;
   offsetMs?: number;
+  cameraSettings?: () => MediaTrackSettings | undefined;
   onTrack?: (track: RecordingTrack) => void;
   onError?: (error: Error) => void;
 }
@@ -22,9 +23,9 @@ const mimeTypes = {
   audio: ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"],
 };
 
-function encodingRate(kind: TrackKind, source: MediaStreamTrack) {
+function encodingRate(kind: TrackKind, source: MediaStreamTrack, cameraSettings?: MediaTrackSettings) {
   if (source.kind === "audio") return { audioBitsPerSecond: kind === "screen-audio" ? 192_000 : 128_000 };
-  const { width = 1920, height = 1080, frameRate = 30 } = source.getSettings();
+  const { width = 1920, height = 1080, frameRate = 30 } = cameraSettings ?? source.getSettings();
   const baseRate = kind === "screen" ? 8_000_000 : 5_500_000;
   const ceiling = kind === "screen" ? 40_000_000 : 30_000_000;
   const rate = baseRate * width * height / (1920 * 1080) * frameRate / 30;
@@ -50,7 +51,7 @@ export function createRecorder(options: RecorderOptions) {
     try {
       const type = source.kind === "audio" ? "audio" : "video";
       const mimeType = mimeTypes[type].find((mime) => MediaRecorder.isTypeSupported(mime));
-      const bitsPerSecond = encodingRate(kind, source);
+      const bitsPerSecond = encodingRate(kind, source, kind === "camera" ? options.cameraSettings?.() : undefined);
       recorder = new MediaRecorder(new MediaStream([source]), { ...bitsPerSecond, ...(mimeType && { mimeType }) });
     } catch (error) {
       onError?.(error instanceof Error ? error : new Error("This browser could not record the source."));
@@ -101,6 +102,7 @@ export function createRecorder(options: RecorderOptions) {
         source.removeEventListener("ended", onEnded);
         try {
           await persisted;
+          if (!failed && !chunkCount && elapsed() > 0) fail(new Error("The recorder produced no media for this source."));
           if (!failed && chunkCount > 0) {
             const track = await finishTrack(identity.id, chunkCount, elapsed());
             onTrack?.(track);

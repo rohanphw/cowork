@@ -5,6 +5,10 @@
   --ink: #130906;
   --cream: #f7f7f5;
   --accent: #ff7059;
+  --button-fill: #303036;
+  --button-hover: #424249;
+  --button-selected: #eae8e3;
+  --button-ink: #131316;
   --action-fill: var(--accent);
   --action-hover: #ff886f;
   --line: #343439;
@@ -29,7 +33,7 @@ body { margin: 0; background: var(--studio-bg); color: var(--cream); font-family
 a { color: inherit; text-decoration: none; }
 button, input, select { font: inherit; }
 button { color: inherit; cursor: pointer; }
-button:disabled { cursor: not-allowed; opacity: .55; }
+button:disabled { cursor: not-allowed; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--cream); outline-offset: 2px; }
 ::selection { background: var(--accent); color: var(--ink); }
 

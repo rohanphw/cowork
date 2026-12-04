@@ -7,6 +7,8 @@ export interface RecordingProject {
   startedAt: number;
   durationMs: number;
   closed: boolean;
+  captureIncomplete?: boolean;
+  receivedGuestIds?: string[];
 }
 
 export interface RecordingTrack {

@@ -17,7 +17,8 @@ import type { RoomParticipant } from "@/lib/room/protocol";
 import { initials, type Layout } from "./session";
 import type { StudioModel } from "./useStudio";
 import type { Sources } from "./useLocalSources";
-import { ActiveRecordingButtons, DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
+import { MediaTrack } from "./MediaTrack";
+import { ActiveRecordingButtons, DeviceControls, RecordingClock } from "./CaptureControls";
 
 const mediaLabels: Record<PeerMediaState, string> = {
   connecting: "Connecting call…", connected: "Call connected", reconnecting: "Call interrupted · reconnecting…",
@@ -151,7 +152,7 @@ export default function RoomView({ model, onOpenEditor }: {
               <div className={`guest-transfer${model.guestStatus === "saved" ? " guest-saved" : ""}`}>
                 <div className="guest-transfer-status" role="status">
                   {model.guestStatus === "saved" ? <><Check size={16} /> Safe to close. The host received your tracks.</>
-                    : model.guestStatus === "error" || model.guestStatus === "incomplete" ? <><Clapperboard size={16} /> Upload didn’t finish. Your saved footage is available to download here.</>
+                    : model.guestStatus === "error" || model.guestStatus === "incomplete" ? <><Clapperboard size={16} /> Recording transfer incomplete. You can download any footage saved on this device.</>
                       : model.guestStatus === "transferring" ? <><span className="status-dot" /> Sending tracks to the host. Keep this tab open.</>
                         : <><span className="status-dot" /> Waiting for a connection to the host.</>}
                 </div>

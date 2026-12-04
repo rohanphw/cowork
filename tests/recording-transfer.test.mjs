@@ -80,3 +80,83 @@ test("the local recorder saves whole milliseconds when the shared stop time is f
   await recorder.stop(11796.5);
   assert.deepEqual(savedDurations, [["chunk", 11796], ["finish", 11796]]);
 });
+
+test("guest completion distinguishes a listener from a failed or empty capture", async (t) => {
+  for (const { name, captureIncomplete, tracks, expected } of [
+    { name: "listener", tracks: [], expected: "saved" },
+    { name: "recorder never opened", captureIncomplete: true, tracks: [], expected: "incomplete" },
+    { name: "first chunk failed", tracks: [{ peerId: "guest", chunkCount: 0 }], expected: "incomplete" },
+  ]) await t.test(name, async (t) => {
+    const projectId = "take";
+    const { connectRecordingChannel } = loadRecordingModule("transfer", {
+      listTracks: async () => tracks, getProject: async () => ({ closed: true, captureIncomplete }),
+      subscribeRecordingChanges: () => () => {},
+    }, { TextEncoder, setTimeout, clearTimeout });
+    const channel = Object.assign(new EventTarget(), { readyState: "open", send(data) {
+      const { type, complete } = JSON.parse(data);
+      assert.equal(type, "end");
+      queueMicrotask(() => channel.dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({ projectId, type: "ended", complete }),
+      })));
+    } });
+    const done = Promise.withResolvers();
+    const binding = connectRecordingChannel({ channel, projectId, localPeerId: "guest", remotePeerId: "host", role: "guest",
+      onError: done.reject, onStatus(status) { if (status !== "waiting") done.resolve(status); } });
+    t.after(() => binding.dispose());
+    assert.equal(await done.promise, expected);
+  });
+});
+
+test("changing a 4K camera to a generated framing track preserves its encoding rate", async () => {
+  const rates = [];
+  class MediaRecorder {
+    static isTypeSupported() { return true; }
+    constructor(_stream, options) { rates.push(options.videoBitsPerSecond); }
+    start() { this.state = "recording"; }
+    stop() { this.state = "inactive"; queueMicrotask(() => this.onstop()); }
+  }
+  const settings = { width: 3840, height: 2160, frameRate: 20 };
+  const source = (reported) => Object.assign(new EventTarget(), { kind: "video", readyState: "live", getSettings: () => reported });
+  const { createRecorder } = loadRecordingModule("recorder", {}, {
+    performance: { now: () => 0 }, crypto, MediaRecorder, MediaStream: class {},
+  });
+  const recorder = createRecorder({ project: { id: "take", startedAt: Date.now() }, peerId: "host", label: "Host",
+    cameraSettings: () => settings });
+  recorder.setSource("camera", source(settings));
+  recorder.setSource("camera", source({}));
+  await recorder.stop();
+  assert.deepEqual(rates, [14_666_667, 14_666_667]);
+});
+
+test("the host commits a guest receipt before acknowledging delivery", async (t) => {
+  for (const commit of [true, false]) await t.test(commit ? "commit" : "storage failure", async (t) => {
+    const projectId = "take";
+    const receipt = Promise.withResolvers();
+    const writing = Promise.withResolvers();
+    const result = Promise.withResolvers();
+    const { connectRecordingChannel } = loadRecordingModule("transfer", {
+      listTracks: async () => [],
+      saveGuestReceipt(id, guest) {
+        assert.equal(id, projectId);
+        assert.equal(guest, "guest");
+        writing.resolve();
+        return receipt.promise;
+      },
+      subscribeRecordingChanges: () => () => {},
+    }, { TextEncoder, setTimeout, clearTimeout });
+    const replies = [];
+    const channel = Object.assign(new EventTarget(), { readyState: "open", send(data) {
+      replies.push(JSON.parse(data));
+      result.resolve();
+    } });
+    const binding = connectRecordingChannel({ channel, projectId, localPeerId: "host", remotePeerId: "guest", role: "host" });
+    t.after(() => binding.dispose());
+    channel.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ projectId, type: "end", complete: true }) }));
+    await writing.promise;
+    assert.equal(replies.length, 0);
+    if (commit) receipt.resolve();
+    else receipt.reject(new Error("Storage full"));
+    await result.promise;
+    assert.deepEqual(replies, [commit ? { projectId, type: "ended", complete: true } : { projectId, type: "error" }]);
+  });
+});

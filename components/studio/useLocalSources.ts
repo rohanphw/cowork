@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { RoomSource } from "@/lib/room/protocol";
 
+import { frameCamera, framingKey, readFraming, type CameraFraming } from "./camera-framing";
+
 export type Sources = Partial<Record<RoomSource, MediaStreamTrack>>;
 export type Device = "camera" | "microphone" | "screen";
 
@@ -45,6 +47,38 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
   const generation = useRef(0);
   const acquiring = useRef(false);
 
+  const [framing, setFraming] = useState(readFraming);
+  const framingRef = useRef(framing);
+  const cameraInput = useRef<MediaStreamTrack | undefined>(undefined);
+  const framed = useRef<ReturnType<typeof frameCamera> | undefined>(undefined);
+
+  function cameraOutput(input: MediaStreamTrack) {
+    const settings = framingRef.current;
+    if (!framed.current && (settings.zoom !== 1 || settings.mirror)) {
+      framed.current = frameCamera(input, () => framingRef.current, () => {
+        if (cameraInput.current !== input) return;
+        disable("camera");
+        onError("Camera framing stopped. Reset framing and enable your camera to try again.");
+      });
+    }
+    return framed.current?.track ?? input;
+  }
+
+  function changeFraming(next: CameraFraming) {
+    framingRef.current = next;
+    setFraming(next);
+    try { localStorage.setItem(framingKey, JSON.stringify(next)); } catch {}
+    const input = cameraInput.current;
+    if (!input) return;
+    try {
+      const camera = cameraOutput(input);
+      if (camera !== live.current.camera) publish({ ...live.current, camera });
+    } catch {
+      disable("camera");
+      onError("Camera framing is unavailable. Reset framing to use your camera.");
+    }
+  }
+
   function publish(next: Sources) {
     live.current = next;
     setSources(next);
@@ -53,7 +87,13 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
 
   function disable(device: Device, expected?: MediaStreamTrack) {
     const track = live.current[device];
-    if (expected && track !== expected) return;
+    if (expected && (device === "camera" ? cameraInput.current : track) !== expected) return;
+    if (device === "camera") {
+      framed.current?.stop();
+      framed.current = undefined;
+      cameraInput.current?.stop();
+      cameraInput.current = undefined;
+    }
     const next = { ...live.current };
     delete next[device];
     if (device === "screen") {
@@ -68,6 +108,10 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
     generation.current++;
     acquiring.current = false;
     setBusy(null);
+    framed.current?.stop();
+    framed.current = undefined;
+    cameraInput.current?.stop();
+    cameraInput.current = undefined;
     Object.values(live.current).forEach((track) => track.stop());
     publish({});
   }
@@ -78,7 +122,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
     setQuality(profile);
     try { localStorage.setItem(qualityKey, profile.id); } catch {}
 
-    const camera = live.current.camera;
+    const camera = cameraInput.current;
     const screen = live.current.screen;
     if (!camera && !screen) return;
     const requestGeneration = generation.current;
@@ -143,7 +187,8 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
           return;
         }
       }
-      const next = { ...live.current, [device]: track };
+      if (device === "camera") cameraInput.current = track;
+      const next = { ...live.current, [device]: device === "camera" ? cameraOutput(track) : track };
       const screenAudio = device === "screen" ? stream.getAudioTracks()[0] : undefined;
       if (screenAudio) {
         next.screenAudio = screenAudio;
@@ -158,6 +203,7 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
       publish(next);
     } catch (error) {
       if (requestGeneration !== generation.current) return;
+      if (device === "camera") disable("camera");
       const label = device === "screen" ? "screen share" : device;
       onError(error instanceof DOMException && error.name === "NotAllowedError"
         ? `Access to your ${label} was declined.`
@@ -177,9 +223,15 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
 
   useEffect(() => () => {
     generation.current++;
+    framed.current?.stop();
+    framed.current = undefined;
+    cameraInput.current?.stop();
+    cameraInput.current = undefined;
     Object.values(live.current).forEach((track) => track.stop());
     live.current = {};
   }, []);
 
-  return { sources, busy, quality, chooseQuality, enable, toggle, clear };
+  function cameraSettings() { return cameraInput.current?.getSettings(); }
+
+  return { sources, busy, quality, cameraSettings, framing, changeFraming, chooseQuality, enable, toggle, clear };
 }

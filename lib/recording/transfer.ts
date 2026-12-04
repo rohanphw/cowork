@@ -4,6 +4,7 @@ import {
   listTracks,
   openTrack,
   readChunk,
+  saveGuestReceipt,
   subscribeRecordingChanges,
   writeChunk,
 } from "./storage";
@@ -206,8 +207,9 @@ export function connectRecordingChannel(options: TransferOptions) {
     try {
       while (dirty && !disposed && !failed && channel.readyState === "open") {
         dirty = false;
-        const tracks = (await listTracks(projectId)).filter((track) => track.peerId === localPeerId && track.chunkCount > 0);
+        const tracks = (await listTracks(projectId)).filter((track) => track.peerId === localPeerId);
         for (const track of tracks) {
+          if (!track.chunkCount) continue;
           const remote = progress.get(track.id);
           if (remote && remote.next === track.chunkCount && (!track.complete || remote.complete)) continue;
           status("transferring");
@@ -216,7 +218,7 @@ export function connectRecordingChannel(options: TransferOptions) {
 
         const project = await getProject(projectId);
         if (!reportedEnd && (finishRequested || project?.closed) && !dirty && !disposed && channel.readyState === "open") {
-          const complete = tracks.every((track) => track.complete && progress.get(track.id)?.complete);
+          const complete = project?.closed === true && !project.captureIncomplete && tracks.every((track) => track.chunkCount > 0 && track.complete && progress.get(track.id)?.complete);
           const reply = await request({ type: "end", complete }, "ended");
           reportedEnd = true;
           status(reply.complete ? "saved" : "incomplete");
@@ -306,7 +308,9 @@ export function connectRecordingChannel(options: TransferOptions) {
         if (typeof message.complete !== "boolean") throw new Error("The sender ended the recording with an invalid message.");
         peerEnded = true;
         const tracks = (await listTracks(projectId)).filter((track) => track.peerId === remotePeerId);
-        const complete = message.complete && tracks.every((track) => track.complete);
+        const complete = message.complete && tracks.every((track) => track.chunkCount > 0 && track.complete);
+        if (complete) await saveGuestReceipt(projectId, remotePeerId);
+        if (disposed || channel.readyState !== "open") return;
         send({ type: "ended", complete });
         status(complete ? "saved" : "incomplete");
         break;

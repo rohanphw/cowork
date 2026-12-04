@@ -24,7 +24,7 @@ export type RoomCommand =
   | ({ type: "layout" } & StudioStage);
 
 export type CaptureControl = Extract<RoomCommand, { type: "capture" | "stop" }>;
-export type Session = { credentials: RoomCredentials; projectId?: string; devices?: Device[]; intent?: CaptureControl; stage?: StudioStage };
+export type Session = { credentials: RoomCredentials; projectId?: string; captureIncomplete?: boolean; devices?: Device[]; intent?: CaptureControl; stage?: StudioStage };
 
 function readSession(value: unknown): Session | undefined {
   if (!value || typeof value !== "object") return;
@@ -37,6 +37,7 @@ function readSession(value: unknown): Session | undefined {
   return {
     credentials: { code: auth.code, token: auth.token, connectionVersion: Number.isSafeInteger(auth.connectionVersion) ? auth.connectionVersion : undefined },
     projectId: typeof saved.projectId === "string" ? saved.projectId : undefined,
+    captureIncomplete: saved.captureIncomplete === true,
     devices: Array.isArray(saved.devices) ? saved.devices.filter((d) => d === "camera" || d === "microphone" || d === "screen") : undefined,
     intent: intent?.type === "capture" || intent?.type === "stop" ? intent : undefined,
     stage: stage?.type === "layout" ? stage : undefined,

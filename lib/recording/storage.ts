@@ -67,9 +67,26 @@ export async function saveProject(project: RecordingProject): Promise<void> {
   const db = await openDatabase();
   const tx = db.transaction("projects", "readwrite");
   const done = committed(tx);
-  tx.objectStore("projects").put(project);
+  const store = tx.objectStore("projects");
+  const existing: RecordingProject | undefined = await getResult(store.get(project.id));
+  // A concurrent title edit or final save may still hold a copy from before a guest's acknowledgement.
+  store.put({ ...project, ...(existing?.receivedGuestIds && { receivedGuestIds: existing.receivedGuestIds }),
+    ...(existing?.captureIncomplete && { captureIncomplete: true }) });
   await done;
   notify(project.id);
+}
+
+export async function saveGuestReceipt(projectId: string, peerId: string): Promise<void> {
+  const db = await openDatabase();
+  const tx = db.transaction("projects", "readwrite", { durability: "strict" });
+  const done = committed(tx);
+  const store = tx.objectStore("projects");
+  const project: RecordingProject | undefined = await getResult(store.get(projectId));
+  if (!project) throw new Error("The guest recording has no local project.");
+  if (!project.receivedGuestIds?.includes(peerId)) {
+    store.put({ ...project, receivedGuestIds: [...(project.receivedGuestIds ?? []), peerId] });
+  }
+  await done;
 }
 
 export async function getProject(id: string): Promise<RecordingProject | undefined> {

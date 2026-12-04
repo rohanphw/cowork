@@ -22,6 +22,7 @@ export type PeerMediaState = "connecting" | "connected" | "reconnecting" | "unav
 interface RoomCallbacks {
   onPeerState?(peerId: string, state: PeerMediaState | null): void;
   onRoom?(snapshot: RoomSnapshot): void;
+  onMicrophone?(peerId: string, track: MediaStreamTrack | null): void;
   onTrack?(peerId: string, source: RoomSource, track: MediaStreamTrack | null): void;
   onChannel?(peerId: string, channel: RTCDataChannel): void;
   onControl?(data: unknown): void;
@@ -29,6 +30,12 @@ interface RoomCallbacks {
   onReconnecting?(reconnecting: boolean): void;
   onError?(error: Error): void;
   onClose?(reason: Error): void;
+}
+
+const receivedStreams = new WeakMap<MediaStreamTrack, MediaStream>();
+
+export function playbackStream(track: MediaStreamTrack) {
+  return receivedStreams.get(track) ?? new MediaStream([track]);
 }
 
 type Reception = {
@@ -45,7 +52,10 @@ type Peer = {
   initiator: boolean;
   pc: RTCPeerConnection;
   channel?: RTCDataChannel;
+  playbackMic?: MediaStreamTrack;
   transceivers: Partial<Record<RoomSource, RTCRtpTransceiver>>;
+  cameraStream: MediaStream;
+  displayStream: MediaStream;
   activeSources: Set<RoomSource>;
   visibleTracks: RoomSources;
   mediaState?: PeerMediaState;
@@ -516,6 +526,8 @@ export class RoomConnection {
       initiator,
       pc,
       transceivers: {},
+      cameraStream: new MediaStream(),
+      displayStream: new MediaStream(),
       activeSources: new Set(participant.sources),
       visibleTracks: {},
       waitingSince: Date.now(),
@@ -534,8 +546,9 @@ export class RoomConnection {
     pc.onicecandidate = ({ candidate }) => {
       if (candidate) this.sendSignal(peer, { kind: "candidate", candidate: candidate.toJSON() });
     };
-    pc.ontrack = ({ transceiver }) => {
+    pc.ontrack = ({ transceiver, streams }) => {
       const track = transceiver.receiver.track;
+      if (streams[0]) receivedStreams.set(track, streams[0]);
       track.onmute = track.onunmute = track.onended = () => this.syncVisibleTracks(peer);
       this.syncVisibleTracks(peer);
     };
@@ -559,6 +572,7 @@ export class RoomConnection {
       for (const source of ROOM_SOURCES) {
         peer.transceivers[source] = pc.addTransceiver(this.outgoingTrack(source) ?? SOURCE_KIND[source], {
           direction: "sendrecv",
+          streams: [source === "camera" || source === "microphone" ? peer.cameraStream : peer.displayStream],
         });
       }
       if (hostPair) this.ensureRecordingChannel(peer);
@@ -675,6 +689,7 @@ export class RoomConnection {
         }
         peer.transceivers[source] = transceiver;
         transceiver.direction = "sendrecv";
+        transceiver.sender.setStreams(source === "camera" || source === "microphone" ? peer.cameraStream : peer.displayStream);
       }
       await this.updateSenders(peer);
       await pc.setLocalDescription(await pc.createAnswer());
@@ -751,6 +766,13 @@ export class RoomConnection {
     if (this.peers.get(peer.id) !== peer) return;
     const connected = peer.pc.connectionState === "connected";
     const now = Date.now();
+    // Bind the negotiated microphone independently of polled UI presence. Its sender supplies silence while muted.
+    const microphone = peer.transceivers.microphone?.receiver.track;
+    const playbackMic = connected && microphone?.readyState === "live" ? microphone : undefined;
+    if (peer.playbackMic !== playbackMic) {
+      peer.playbackMic = playbackMic;
+      this.callbacks.onMicrophone?.(peer.id, playbackMic ?? null);
+    }
     let missing = false;
     for (const source of ROOM_SOURCES) {
       const receiver = peer.transceivers[source]?.receiver;
@@ -764,7 +786,9 @@ export class RoomConnection {
         peer.reception.set(source, sample);
       }
       if (peer.activeSources.has(source) && !sample?.flowing) missing = true;
-      const visible = sample?.flowing && track ? track : null;
+      // Start audio playout as soon as the receiver is usable. Stats independently confirm flow and detect stalls.
+      const startingAudio = track?.kind === "audio" && sample && now - sample.since < MEDIA_TIMEOUT;
+      const visible = (sample?.flowing || startingAudio) && track ? track : null;
       if (visible === (peer.visibleTracks[source] ?? null)) continue;
       peer.visibleTracks[source] = visible;
       this.callbacks.onTrack?.(peer.id, source, visible);
@@ -825,6 +849,7 @@ export class RoomConnection {
 
   private closePeer(peer: Peer) {
     this.peers.delete(peer.id);
+    if (peer.playbackMic) this.callbacks.onMicrophone?.(peer.id, null);
     this.callbacks.onPeerState?.(peer.id, null);
     clearTimeout(peer.offerTimer);
     clearTimeout(peer.mediaTimer);

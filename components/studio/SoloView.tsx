@@ -6,7 +6,8 @@ import { Brand } from "@/components/Brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ActiveRecordingButtons, DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
+import { MediaTrack } from "./MediaTrack";
+import { ActiveRecordingButtons, DeviceControls, RecordingClock } from "./CaptureControls";
 import type { StudioModel } from "./useStudio";
 
 export function SoloView({ model, onExit }: { model: StudioModel; onExit: () => void }) {

@@ -14,11 +14,18 @@ const browser = await chromium.launch({
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const hosts = [];
 
-async function participant(path) {
+async function participant(path, quality = "720p") {
   const page = await browser.newPage({ permissions: ["camera", "microphone"] });
   page.on("dialog", (dialog) => dialog.accept());
-  await page.addInitScript((path) => {
-    localStorage.setItem("cowork.capture-quality", "720p");
+  await page.addInitScript(({ path, quality }) => {
+    localStorage.setItem("cowork.capture-quality", quality);
+    const acquire = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.testCaptureTracks = [];
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await acquire(constraints);
+      window.testCaptureTracks.push(...stream.getTracks());
+      return stream;
+    };
     const Peer = window.RTCPeerConnection;
     window.testPeers = [];
     window.RTCPeerConnection = class extends Peer {
@@ -28,7 +35,7 @@ async function participant(path) {
         window.testPeers.push(this);
       }
     };
-  }, path);
+  }, { path, quality });
   return page;
 }
 
@@ -131,9 +138,51 @@ try {
     await route.abort("failed");
   }, { times: 1 });
   await admit(host, guest, code, "Test guest");
-  await Promise.all([enableDevices(host), enableDevices(guest)]);
+  await Promise.all([enableDevices(host), button(guest, "Enable camera").click()]);
+  await host.waitForFunction(() => document.querySelector(".participant-tile:not(.participant-self) video")?.videoWidth > 0);
+  const pollHeld = Promise.withResolvers();
+  const releasePoll = Promise.withResolvers();
+  const roomPoll = `**/api/rooms/${code}*`;
+  await host.route(roomPoll, async (route) => {
+    if (route.request().method() === "GET") {
+      pollHeld.resolve();
+      await releasePoll.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await Promise.race([pollHeld.promise, delay(10_000).then(() => { throw new Error("Host poll never started"); })]);
+    await button(guest, "Enable microphone").click();
+    // The old playout path waited for this very poll to announce the new microphone.
+    await host.waitForFunction(async () => {
+      const audio = document.querySelector("audio");
+      const peer = window.testPeers.find((p) => p.connectionState === "connected");
+      const receiver = peer?.getReceivers().find((r) => r.track === audio?.srcObject?.getAudioTracks()[0]);
+      if (!receiver || audio.paused || !audio.currentTime) return false;
+      return [...(await receiver.getStats()).values()].some((s) => s.type === "inbound-rtp" && s.totalAudioEnergy > 0);
+    }, undefined, { timeout: 5000 });
+  } finally {
+    releasePoll.resolve();
+    await host.unrouteAll({ behavior: "wait" });
+  }
   await Promise.all([verifyMedia(host), verifyMedia(guest)]);
   assert.equal(await host.locator(".join-request").count(), 0);
+
+  for (const page of [host, guest]) {
+    assert.ok(await page.evaluate(() => {
+      const microphone = document.querySelector("audio")?.srcObject;
+      const camera = document.querySelector(".participant-tile:not(.participant-self) video")?.srcObject;
+      return microphone && camera === microphone && camera.getAudioTracks().length === 1 && camera.getVideoTracks().length === 1;
+    }), "Remote camera and microphone must use the same negotiated stream in both directions.");
+    await button(page, "Camera framing").click();
+    const zoom = page.getByRole("slider", { name: "Camera zoom" });
+    await zoom.press("ArrowRight");
+    await button(page, "Align bottom left").click();
+    await button(page, "Mirror").click();
+    assert.equal(await button(page, "Mirror").getAttribute("aria-pressed"), "true");
+    await zoom.press("Escape");
+  }
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
 
   // Supply synthetic display tracks without capturing the test machine's desktop.
   await guest.evaluate(() => {
@@ -202,6 +251,7 @@ try {
     members.push(member);
   }
   await Promise.all(members.map((page) => verifyMedia(page, members.length - 1)));
+  console.log(`Verified ${members.length} participants with live audio and video in both directions.`);
   for (const name of names) await button(host, `Remove ${name}`).click();
   await Promise.all([verifyMedia(host), verifyMedia(guest)]);
 
@@ -225,9 +275,38 @@ try {
   await button(host, "Resume").click();
   await guest.locator(".clock-recording").waitFor();
   await Promise.all([verifyMedia(host), verifyMedia(guest)]);
-  await host.evaluate(() => { window.roomAudio = document.querySelector("audio"); });
+  await host.evaluate(() => {
+    window.roomAudio = document.querySelector("audio");
+    navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  });
+  await button(host, "Share screen").click();
+  await guest.waitForFunction(() => document.querySelector(".room-shared video")?.videoWidth > 0);
+  // Fail the first project-close write after media has already been sealed.
+  await host.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    window.closeAttempts = [];
+    IDBObjectStore.prototype.put = function (row, ...rest) {
+      if (this.name === "projects" && row.closed) {
+        window.closeAttempts.push(row.durationMs);
+        if (window.closeAttempts.length === 1) throw new DOMException("Final save interrupted", "QuotaExceededError");
+      }
+      return put.call(this, row, ...rest);
+    };
+  });
   await button(host, "Stop recording").click();
+  await button(host, "Retry save").waitFor();
+  const cutoff = await host.locator(".clock-save-error time").innerText();
+  const captureCount = await host.evaluate(() => window.testCaptureTracks.length);
+  await delay(1200);
+  assert.equal(await host.locator(".clock-save-error time").innerText(), cutoff);
+  assert.ok(await host.evaluate(() => window.testCaptureTracks.every((t) => t.readyState === "ended")));
+  await button(host, "Retry save").click();
+  await host.getByRole("alertdialog").getByRole("button", { name: "Open editor" }).click();
   await button(host, "Back to room").waitFor();
+  const attempts = await host.evaluate(() => window.closeAttempts);
+  assert.ok(attempts.length >= 2 && attempts.every((duration) => duration === attempts[0]));
+  assert.equal(await host.evaluate(() => window.testCaptureTracks.length), captureCount);
+  assert.ok(await host.evaluate(() => window.testCaptureTracks.length >= 4 && window.testCaptureTracks.every((t) => t.readyState === "ended")));
   await guest.getByText(/Safe to close/).waitFor();
   const [originals, received] = await Promise.all([recordingDigests(guest), recordingDigests(host)]);
   assert.deepEqual(new Set(originals.map((t) => t.kind)), new Set(["camera", "microphone"]));
@@ -235,10 +314,17 @@ try {
     assert.ok(track.complete && track.bytes > 0);
     assert.deepEqual(received.find((t) => t.id === track.id), track);
   }
+  const guestTrackIds = new Set(originals.map((track) => track.id));
+  const hostTracks = received.filter((track) => !guestTrackIds.has(track.id));
+  assert.deepEqual(new Set(hostTracks.map((track) => track.kind)), new Set(["camera", "microphone", "screen", "screen-audio"]));
+  assert.ok(hostTracks.every((track) => track.bytes > 0 && track.complete));
   assert.ok(await host.evaluate(() => window.roomAudio?.srcObject && !window.roomAudio.paused
     && window.roomAudio === document.querySelector("audio")));
-  await button(host, "Mute call microphone").click();
-  await guest.waitForFunction(() => !document.querySelector("audio")?.srcObject);
+  await button(host, "Enable call microphone").waitFor();
+  await guest.waitForFunction(() => !document.querySelector(".participant-tile:not(.participant-self) video")
+    && !document.querySelector(".room-shared video"));
+  assert.ok(await host.evaluate(() => window.testPeers.filter((p) => p.connectionState === "connected")
+    .every((p) => p.getSenders().every((sender) => !sender.track))));
   // A temporary sender failure must recover without another device toggle.
   await host.evaluate(() => {
     const peer = window.testPeers.find((p) => p.connectionState === "connected");
@@ -251,20 +337,111 @@ try {
     };
   });
   await button(host, "Enable call microphone").click();
-  await verifyMedia(guest);
+  await guest.waitForFunction(() => [...document.querySelectorAll("audio")].some(el => el.srcObject && !el.paused));
+  const inboundMic = () => guest.evaluate(async () => {
+    const peer = window.testPeers.find((p) => p.connectionState === "connected");
+    const mic = peer.getTransceivers().find((t) => t.receiver.track.kind === "audio").receiver;
+    return [...(await mic.getStats()).values()].find((s) => s.type === "inbound-rtp")?.packetsReceived ?? 0;
+  });
+  const before = await inboundMic();
+  const deadline = Date.now() + 15_000;
+  while (await inboundMic() <= before && Date.now() < deadline) await delay(250);
+  assert.ok(await inboundMic() > before, "The re-enabled editor microphone must deliver fresh audio.");
+  assert.equal(await guest.locator(".participant-tile:not(.participant-self) video").count(), 0);
 
   await button(host, "Back to room").click();
   await button(host, "Record").click();
   await guest.locator(".clock-recording").waitFor();
   await button(host, "Stop recording").click();
   await host.reload();
-  await button(host, "Back to room").waitFor();
+  await host.getByRole("alertdialog").getByRole("button", { name: "Record again" }).click();
+  await button(host, "Enable camera").waitFor();
+  await button(host, "Enable microphone").waitFor();
+  await button(host, "Share screen").waitFor();
   await guest.getByText(/Safe to close/).waitFor();
 
+  await button(guest, "Leave room").click();
+  await host.waitForFunction(() => document.querySelector(".side-count")?.textContent === "1/5");
+  await button(host, "Enable microphone").click();
+  await button(host, "Mute microphone").waitFor();
+  assert.ok(await button(host, "Record").isEnabled(), "A completed guest leaving must release the host for the next take.");
+  await host.reload();
+  await button(host, "Mute microphone").waitFor();
+  assert.ok(await button(host, "Record").isEnabled(), "The guest receipt must survive a host refresh.");
+  await button(host, "Record").click();
+  await host.locator(".clock-recording").waitFor();
+  await button(host, "Stop recording").click();
+  await button(host, "Record again").click();
+
+  console.log("Verified stop, save retry, matching guest files, guest departure, and a new take after host refresh.");
   const other = await createHost("Other host");
   await guest.goto(new URL(`/studio?mode=join&code=${other.code}`, origin).href);
   assert.equal(await guest.getByLabel("Room code").inputValue(), other.code);
-  console.log(`Passed ${mode} mesh calls, entry retries, stalled media, one-sided ICE restart, pause/stop across host refresh, guest delivery, editor audio and invite checks.`);
+  await admit(other.page, guest, other.code, "Guest with storage failure");
+  await Promise.all([button(other.page, "Enable microphone").click(), button(guest, "Enable microphone").click()]);
+  async function rejectChunks(page) {
+    await page.evaluate(() => {
+      const add = IDBObjectStore.prototype.add;
+      IDBObjectStore.prototype.add = function (...args) {
+        if (this.name === "chunks") throw new DOMException("Chunk storage full", "QuotaExceededError");
+        return add.apply(this, args);
+      };
+    });
+  }
+  await rejectChunks(guest);
+  await button(other.page, "Record").click();
+  await guest.getByRole("alert").filter({ hasText: "Chunk storage full" }).waitFor();
+  await button(other.page, "Stop recording").click();
+  await button(other.page, "Record again").click();
+  await guest.getByText(/Recording transfer incomplete/).waitFor();
+  assert.equal(await guest.getByText(/Safe to close/).count(), 0);
+  await other.page.getByText("Incomplete transfer", { exact: true }).waitFor();
+
+  const solo = await participant(mode, "2160p");
+  await solo.goto(new URL("/studio?mode=solo", origin).href);
+  await solo.evaluate(() => {
+    const Recorder = window.MediaRecorder;
+    window.cameraRates = [];
+    window.cameraChunks = [];
+    window.MediaRecorder = class extends Recorder {
+      constructor(stream, options) {
+        super(stream, options);
+        if (stream.getVideoTracks().length) {
+          const index = window.cameraRates.length;
+          window.cameraRates.push(options.videoBitsPerSecond);
+          this.addEventListener("dataavailable", ({ data }) => {
+            if (data.size) window.cameraChunks[index] = true;
+          });
+        }
+      }
+    };
+  });
+  await button(solo, "Enable camera").click();
+  await button(solo, "Record").click();
+  await solo.waitForFunction(() => document.querySelector(".clock-recording time")?.textContent === "00:00:01");
+  await button(solo, "Camera framing").click();
+  await button(solo, "Mirror").click();
+  await solo.getByRole("slider", { name: "Camera zoom" }).press("Escape");
+  const rates = await solo.evaluate(() => {
+    const { width, height, frameRate } = window.testCaptureTracks.find((t) => t.kind === "video").getSettings();
+    return { width, height, frameRate, used: window.cameraRates };
+  });
+  const target = Math.round(5_500_000 * rates.width * rates.height / (1920 * 1080) * rates.frameRate / 30);
+  assert.ok(target > 5_500_000, "The test camera must exceed the default encoding rate.");
+  assert.deepEqual(rates.used, [target, target]);
+  await solo.waitForFunction(() => window.cameraChunks[0] && window.cameraChunks[1]);
+  await button(solo, "Stop recording").click();
+  await solo.getByRole("heading", { name: "Recording saved" }).waitFor();
+  await button(solo, "Record again").click();
+
+  await button(solo, "Enable microphone").click();
+  await rejectChunks(solo);
+  await button(solo, "Record").click();
+  await solo.getByRole("alert").filter({ hasText: "Chunk storage full" }).waitFor();
+  await button(solo, "Stop recording").click();
+  await solo.getByRole("heading", { name: "Recording incomplete" }).waitFor();
+  assert.equal(await solo.getByRole("heading", { name: "Recording saved" }).count(), 0);
+  console.log(`Passed ${mode} mesh calls, entry retries, stalled media, one-sided ICE restart, pause/stop across host refresh, guest delivery and departure, capture failures, final-save retry, 4K framing bitrate, editor audio and invite checks.`);
 } finally {
   try {
     for (const { page, session } of hosts) {
