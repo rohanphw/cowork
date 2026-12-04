@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint .",
     "test": "node --test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:call": "node scripts/check-call.mjs"
   },
   "engines": {
     "node": "22.x"
@@ -31,6 +32,7 @@
     "@types/react-dom": "^19.0.0",
     "eslint": "^9.0.0",
     "eslint-config-next": "16.5.0",
+    "playwright-core": "1.65.2",
     "typescript": "^5.9.0"
   }
 }

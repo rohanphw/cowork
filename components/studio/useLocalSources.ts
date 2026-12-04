@@ -66,6 +66,8 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
 
   function clear() {
     generation.current++;
+    acquiring.current = false;
+    setBusy(null);
     Object.values(live.current).forEach((track) => track.stop());
     publish({});
   }
@@ -93,8 +95,10 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
         onError("A source kept its available resolution. Check the size shown next to Capture quality.");
       }
     } finally {
-      acquiring.current = false;
-      setBusy(null);
+      if (requestGeneration === generation.current) {
+        acquiring.current = false;
+        setBusy(null);
+      }
     }
   }
 
@@ -159,8 +163,10 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
         ? `Access to your ${label} was declined.`
         : `Couldn’t start your ${label}. ${error instanceof Error ? error.message : ""}`.trim());
     } finally {
-      acquiring.current = false;
-      setBusy(null);
+      if (requestGeneration === generation.current) {
+        acquiring.current = false;
+        setBusy(null);
+      }
     }
   }
 

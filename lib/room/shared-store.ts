@@ -5,6 +5,8 @@ export type RoomMember = RoomParticipant & {
   token: string;
   lastSeenAt: number;
   lastResyncId?: string;
+  joinRequestId?: string;
+  createRequestId?: string;
   events: RoomEvent[];
   nextEventId: number;
 };
@@ -14,6 +16,7 @@ export type StoredRoom = {
   hostId: string;
   expiresAt: number;
   ended?: boolean;
+  deniedJoins?: { id: string; until: number }[];
   members: Map<string, RoomMember>;
 };
 
@@ -21,10 +24,15 @@ type RoomRecord = Omit<StoredRoom, "members"> & { members: [string, RoomMember][
 
 // Create the record and reserve a capacity slot in the same operation.
 const createRoom = `
+  if KEYS[3] then
+    local receipt = redis.call("GET", KEYS[3])
+    if receipt then return receipt end
+  end
   redis.call("ZREMRANGEBYSCORE", KEYS[2], "-inf", ARGV[1])
   if redis.call("EXISTS", KEYS[1]) == 1 then return 0 end
   if redis.call("ZCARD", KEYS[2]) >= tonumber(ARGV[2]) then return -1 end
   redis.call("SET", KEYS[1], ARGV[3], "PXAT", ARGV[4])
+  if KEYS[3] then redis.call("SET", KEYS[3], ARGV[5], "PXAT", ARGV[4]) end
   redis.call("ZADD", KEYS[2], ARGV[4], KEYS[1])
   local latest = redis.call("ZREVRANGE", KEYS[2], 0, 0, "WITHSCORES")
   redis.call("PEXPIREAT", KEYS[2], latest[2])
@@ -92,7 +100,7 @@ class SharedRoomStore {
     this.namespace = `cowork:{${namespace}}`;
   }
 
-  private recordKey(kind: "room" | "rate", id: string) {
+  private recordKey(kind: "room" | "rate" | "creation", id: string) {
     const hash = createHmac("sha256", this.key).update(`${kind}:${id}`).digest("hex");
     return `${this.namespace}:${kind}:${hash}`;
   }
@@ -135,10 +143,14 @@ class SharedRoomStore {
     }
   }
 
-  async create(room: StoredRoom, now: number, capacity: number) {
+  async create(room: StoredRoom, now: number, capacity: number, requestId?: string) {
     const key = this.recordKey("room", room.code);
-    const result = await this.command<number>("EVAL", createRoom, 2, key, `${this.namespace}:active`,
-      now, capacity, this.seal(serialize(room), key), room.expiresAt);
+    const keys = [key, `${this.namespace}:active`];
+    const receiptKey = requestId && this.recordKey("creation", requestId);
+    if (receiptKey) keys.push(receiptKey);
+    const result = await this.command<number | string>("EVAL", createRoom, keys.length, ...keys,
+      now, capacity, this.seal(serialize(room), key), room.expiresAt, receiptKey ? this.seal(room.code, receiptKey) : "");
+    if (typeof result === "string" && receiptKey) return { code: this.open(result, receiptKey) };
     return result === 1 ? "created" : result === 0 ? "collision" : "full";
   }
 
@@ -150,7 +162,8 @@ class SharedRoomStore {
   async change<T>(code: string, handle: (room: StoredRoom, close: () => void, now: number) => T): Promise<T | undefined> {
     const key = this.recordKey("room", code);
     for (let attempt = 0; attempt < 8; attempt++) {
-      const existing = await this.command<string | null>("GET", key);
+      // Membership and connection-version decisions must observe the primary, including immediately after admission.
+      const existing = await this.command<string | null>("EVAL", 'return redis.call("GET", KEYS[1])', 1, key);
       if (existing === null) return;
       const before = this.open(existing, key);
       const { members, ...record } = JSON.parse(before) as RoomRecord;

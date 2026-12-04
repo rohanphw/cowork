@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Brand } from "@/components/Brand";
 import type { LocalProject } from "@/components/studio/session";
 import { getTrackBlob, listTracks, saveProject, subscribeRecordingChanges, type RecordingTrack } from "@/lib/recording";
@@ -12,10 +12,11 @@ const Editor = dynamic(() => import("@/components/editor/Editor"), {
   loading: () => <main className="studio-load" aria-busy="true"><Brand /><p><span className="status-dot" /> Opening timeline</p></main>,
 });
 
-export default function LocalProjectEditor({ project, onBack, backLabel, pendingTracks, guestCount, interrupted }: {
+export default function LocalProjectEditor({ project, onBack, backLabel, callControl, pendingTracks, guestCount, interrupted }: {
   project: LocalProject;
   onBack: () => void;
   backLabel?: string;
+  callControl?: ReactNode;
   pendingTracks?: number;
   guestCount?: number;
   interrupted?: number;
@@ -53,7 +54,7 @@ export default function LocalProjectEditor({ project, onBack, backLabel, pending
     {error && <p className="studio-error" role="alert">{error}</p>}
     <Editor
       project={{ id: project.id, title, durationMs: project.durationMs, tracks: editorTracks, cuts }}
-      onBack={onBack} backLabel={backLabel} onTitleChange={rename}
+      onBack={onBack} backLabel={backLabel} callControl={callControl} onTitleChange={rename}
       pendingTracks={pendingTracks} guestCount={guestCount} interrupted={interrupted} loadingTracks={tracks === undefined}
     />
   </>;

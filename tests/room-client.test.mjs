@@ -25,6 +25,7 @@ async function hostRoom(t, { dropAction, commitBeforeDrop = false } = {}) {
   const requests = [];
   const errors = [];
   const closed = [];
+  const snapshots = [];
   const recovery = [];
   const pollErrors = [];
   const requestHeaders = [];
@@ -58,6 +59,7 @@ async function hostRoom(t, { dropAction, commitBeforeDrop = false } = {}) {
   });
   const connection = await exports.RoomConnection.create("Host", {
     onError: (error) => errors.push(error.message),
+    onRoom: (snapshot) => snapshots.push(snapshot),
     onClose: (error) => closed.push(error.message),
     onReconnecting: (reconnecting) => recovery.push(reconnecting),
   });
@@ -70,7 +72,7 @@ async function hostRoom(t, { dropAction, commitBeforeDrop = false } = {}) {
     }
   }
   await advance(100);
-  return { connection, advance, requests, errors, self, closed, recovery, pollErrors, requestHeaders };
+  return { connection, advance, requests, errors, self, closed, snapshots, recovery, pollErrors, requestHeaders };
 }
 
 function camera() {
@@ -124,4 +126,15 @@ test("recovers a missed event buffer without closing the room, while another tab
   pollErrors.push(Response.json({ error: "This room is open in another tab." }, { status: 409 }));
   await advance(1_000);
   assert.deepEqual(closed, ["This room is open in another tab."]);
+});
+
+test("host presence changes reach the waiting room even when membership is unchanged", async (t) => {
+  const { advance, snapshots, pollErrors, closed } = await hostRoom(t);
+  const last = snapshots.at(-1);
+  pollErrors.push(Response.json({ snapshot: { ...last, hostOnline: false }, events: [] }));
+  await advance(600);
+  assert.equal(snapshots.at(-1).hostOnline, false);
+  pollErrors.push(Response.json({ error: "The host is offline." }, { status: 410 }));
+  await advance(600);
+  assert.deepEqual(closed, ["The host is offline."]);
 });

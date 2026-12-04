@@ -1,0 +1,280 @@
+// Run against a disposable local Cowork server. Use --relay to require real TURN.
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright-core";
+
+const origin = new URL(process.env.COWORK_TEST_ORIGIN ?? "http://127.0.0.1:3000");
+assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname), "Use a local test server.");
+const mode = process.argv.includes("--relay") ? "relay" : "direct";
+const browser = await chromium.launch({
+  channel: process.env.CHROME_BIN ? undefined : "chrome",
+  executablePath: process.env.CHROME_BIN,
+  args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+});
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const hosts = [];
+
+async function participant(path) {
+  const page = await browser.newPage({ permissions: ["camera", "microphone"] });
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.addInitScript((path) => {
+    localStorage.setItem("cowork.capture-quality", "720p");
+    const Peer = window.RTCPeerConnection;
+    window.testPeers = [];
+    window.RTCPeerConnection = class extends Peer {
+      constructor(config) {
+        super({ ...config, iceServers: path === "relay" ? config.iceServers : [],
+          iceTransportPolicy: path === "direct" ? "all" : "relay" });
+        window.testPeers.push(this);
+      }
+    };
+  }, path);
+  return page;
+}
+
+async function createHost(name) {
+  const page = await participant(mode);
+  await page.goto(new URL("/studio", origin).href);
+  await page.getByLabel("Your name").fill(name);
+  let created;
+  await page.route("**/api/rooms", async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 201);
+    created = await response.json();
+    await route.abort("failed");
+  }, { times: 1 });
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => res.url() === new URL("/api/rooms", origin).href && res.ok()),
+    button(page, "Create private room").click(),
+  ]);
+  const session = await response.json();
+  assert.equal(session.code, created.code);
+  assert.equal(session.participantId, created.participantId);
+  hosts.push({ page, session });
+  const code = await page.locator(".room-code code").innerText();
+  return { page, code };
+}
+
+async function admit(host, guest, code, name) {
+  await guest.goto(new URL(`/studio?mode=join&code=${code}`, origin).href);
+  await guest.getByLabel("Your name").fill(name);
+  await button(guest, "Request to join").click();
+  await button(host, `Approve ${name}`).click();
+  await button(guest, "Enable camera").waitFor();
+}
+
+async function enableDevices(page) {
+  await button(page, "Enable camera").click();
+  await button(page, "Enable microphone").click();
+  await button(page, "Mute microphone").waitFor();
+}
+
+async function verifyMedia(page, count = 1) {
+  const deadline = Date.now() + 40_000;
+  while (Date.now() < deadline) {
+    const flowing = await page.evaluate(async ({ mode, count }) => {
+      const peers = window.testPeers.filter((p) => p.connectionState === "connected");
+      if (peers.length !== count) return false;
+      const sample = async (peer) => {
+        const stats = await peer.getStats();
+        const entries = [...stats.values()];
+        const transport = entries.find((s) => s.type === "transport" && s.selectedCandidatePairId);
+        const pair = stats.get(transport?.selectedCandidatePairId);
+        const inbound = entries.filter((s) => s.type === "inbound-rtp");
+        return {
+          candidate: stats.get(pair?.localCandidateId)?.candidateType,
+          audio: inbound.reduce((sum, s) => sum + (s.kind === "audio" ? s.packetsReceived ?? 0 : 0), 0),
+          video: inbound.reduce((sum, s) => sum + (s.kind === "video" ? s.framesDecoded ?? 0 : 0), 0),
+        };
+      };
+      const before = await Promise.all(peers.map(sample));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const after = await Promise.all(peers.map(sample));
+      if (!after.every((s, i) => s.candidate === (mode === "relay" ? "relay" : "host")
+        && s.audio > before[i].audio && s.video > before[i].video)) return false;
+      return [...document.querySelectorAll(".participant-tile:not(.participant-self) video")].filter((el) => el.videoWidth > 0).length === count
+        && [...document.querySelectorAll("audio")].filter((el) => el.srcObject && !el.paused).length === count;
+    }, { mode, count });
+    if (flowing) return;
+    await delay(250);
+  }
+  const states = await page.evaluate(() => window.testPeers.map((p) => p.connectionState));
+  throw new Error(`Timed out checking ${count} ${mode} media connections. Peer states: ${states.join(", ")}`);
+}
+
+async function recordingDigests(page) {
+  return page.evaluate(async () => {
+    const read = (req) => new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const db = await read(indexedDB.open("cowork-recordings", 1));
+    try {
+      const { projectId } = JSON.parse(sessionStorage.getItem("cowork.room"));
+      const tracks = await read(db.transaction("tracks").objectStore("tracks").index("projectId").getAll(projectId));
+      return Promise.all(tracks.filter((t) => t.chunkCount).map(async (track) => {
+        const chunks = await read(db.transaction("chunks").objectStore("chunks").index("trackId").getAll(track.id));
+        const blob = new Blob(chunks.sort((a, b) => a.index - b.index).map((c) => c.data));
+        const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+        return { id: track.id, kind: track.kind, complete: track.complete, bytes: blob.size,
+          digest: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("") };
+      }));
+    } finally { db.close(); }
+  });
+}
+
+try {
+  const { page: host, code } = await createHost("Test host");
+  const guest = await participant(mode);
+  await guest.route("**/api/rooms", async (route) => {
+    assert.equal((await route.fetch()).status(), 201);
+    await route.abort("failed");
+  }, { times: 1 });
+  await admit(host, guest, code, "Test guest");
+  await Promise.all([enableDevices(host), enableDevices(guest)]);
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+  assert.equal(await host.locator(".join-request").count(), 0);
+
+  // Supply synthetic display tracks without capturing the test machine's desktop.
+  await guest.evaluate(() => {
+    navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  });
+  await button(guest, "Share screen").click();
+  await host.waitForFunction(() => document.querySelector(".room-shared video")?.videoWidth > 0
+    && [...document.querySelectorAll("audio")].filter((el) => el.srcObject && !el.paused).length === 2);
+  assert.ok(await button(host, "Share screen").isDisabled());
+  await button(guest, "Stop sharing screen").click();
+  await host.waitForFunction(() => !document.querySelector(".room-shared video")
+    && document.querySelectorAll("audio").length === 1);
+  await verifyMedia(host);
+
+  // Stop outbound camera RTP without changing membership, device presence, audio, or ICE.
+  await guest.evaluate(async () => {
+    const peer = window.testPeers.find((p) => p.connectionState === "connected");
+    const sender = peer.getSenders().find((s) => s.track?.kind === "video");
+    window.heldCamera = { sender, track: sender.track };
+    await sender.replaceTrack(null);
+  });
+  await host.getByText("Some media hasn’t arrived", { exact: true }).waitFor({ timeout: 35_000 });
+  assert.equal(await host.locator(".participant-tile:not(.participant-self) video").count(), 0);
+  assert.ok(await host.evaluate(() => !document.querySelector("audio").paused));
+  await guest.evaluate(() => window.heldCamera.sender.replaceTrack(window.heldCamera.track));
+  await verifyMedia(host);
+
+  let resumeId;
+  await guest.route(`**/api/rooms/${code}`, async (route) => {
+    if (resumeId || route.request().postDataJSON()?.action !== "resume") return route.continue();
+    const result = await route.fetch();
+    assert.equal(result.status(), 200);
+    resumeId = route.request().postDataJSON().resumeId;
+    await route.abort("failed");
+  });
+  await guest.reload();
+  await button(guest, "Turn camera off").waitFor();
+  await button(guest, "Mute microphone").waitFor();
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+
+  assert.ok(resumeId);
+  await guest.unroute(`**/api/rooms/${code}`);
+  // Report a disconnected answerer while the offerer still sees a connected transport.
+  const previousIce = await host.evaluate(() => window.testPeers.find((p) => p.connectionState === "connected")
+    .localDescription.sdp.match(/a=ice-ufrag:([^\r\n]+)/)[1]);
+  await guest.evaluate(() => {
+    const peer = window.testPeers.find((p) => p.connectionState === "connected");
+    Object.defineProperty(peer, "connectionState", { configurable: true, get: () => "disconnected" });
+    peer.dispatchEvent(new Event("connectionstatechange"));
+  });
+  await host.waitForFunction((old) => window.testPeers.some((p) => p.connectionState === "connected"
+    && p.localDescription && !p.localDescription.sdp.includes(`a=ice-ufrag:${old}\r\n`)), previousIce, { timeout: 35_000 });
+  await guest.evaluate(() => {
+    const peer = window.testPeers.find((p) => Object.hasOwn(p, "connectionState"));
+    delete peer.connectionState;
+    peer.dispatchEvent(new Event("connectionstatechange"));
+  });
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+
+  const names = process.argv.includes("--full-room") ? ["Second guest", "Third guest", "Fourth guest"] : ["Second guest"];
+  const members = [host, guest];
+  for (const name of names) {
+    const member = await participant(mode);
+    await admit(host, member, code, name);
+    await enableDevices(member);
+    members.push(member);
+  }
+  await Promise.all(members.map((page) => verifyMedia(page, members.length - 1)));
+  for (const name of names) await button(host, `Remove ${name}`).click();
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+
+  const blocked = await participant("blocked");
+  await admit(host, blocked, code, "Blocked guest");
+  await blocked.getByText(/Call unavailable/).first().waitFor({ timeout: 30_000 });
+  assert.equal(await blocked.locator(".participant-tile:not(.participant-self) video, audio").count(), 0);
+  await button(host, "Remove Blocked guest").click();
+  await host.waitForFunction(() => document.querySelector(".side-count")?.textContent === "2/5");
+
+  await button(host, "Record").click();
+  await button(host, "Stop recording").waitFor();
+  await guest.waitForFunction(() => {
+    const clock = document.querySelector(".clock-recording time")?.textContent;
+    return clock && clock !== "00:00:00";
+  });
+  await button(host, "Pause").click();
+  await host.reload();
+  await button(host, "Resume").waitFor();
+  await guest.locator(".clock-paused").waitFor();
+  await button(host, "Resume").click();
+  await guest.locator(".clock-recording").waitFor();
+  await Promise.all([verifyMedia(host), verifyMedia(guest)]);
+  await host.evaluate(() => { window.roomAudio = document.querySelector("audio"); });
+  await button(host, "Stop recording").click();
+  await button(host, "Back to room").waitFor();
+  await guest.getByText(/Safe to close/).waitFor();
+  const [originals, received] = await Promise.all([recordingDigests(guest), recordingDigests(host)]);
+  assert.deepEqual(new Set(originals.map((t) => t.kind)), new Set(["camera", "microphone"]));
+  for (const track of originals) {
+    assert.ok(track.complete && track.bytes > 0);
+    assert.deepEqual(received.find((t) => t.id === track.id), track);
+  }
+  assert.ok(await host.evaluate(() => window.roomAudio?.srcObject && !window.roomAudio.paused
+    && window.roomAudio === document.querySelector("audio")));
+  await button(host, "Mute call microphone").click();
+  await guest.waitForFunction(() => !document.querySelector("audio")?.srcObject);
+  // A temporary sender failure must recover without another device toggle.
+  await host.evaluate(() => {
+    const peer = window.testPeers.find((p) => p.connectionState === "connected");
+    const { sender } = peer.getTransceivers().find((t) => t.receiver.track.kind === "audio");
+    const replaceTrack = sender.replaceTrack.bind(sender);
+    let attempts = 0;
+    sender.replaceTrack = (track) => {
+      if (track && ++attempts <= 2) return Promise.reject(new DOMException("Device is switching", "InvalidStateError"));
+      return replaceTrack(track);
+    };
+  });
+  await button(host, "Enable call microphone").click();
+  await verifyMedia(guest);
+
+  await button(host, "Back to room").click();
+  await button(host, "Record").click();
+  await guest.locator(".clock-recording").waitFor();
+  await button(host, "Stop recording").click();
+  await host.reload();
+  await button(host, "Back to room").waitFor();
+  await guest.getByText(/Safe to close/).waitFor();
+
+  const other = await createHost("Other host");
+  await guest.goto(new URL(`/studio?mode=join&code=${other.code}`, origin).href);
+  assert.equal(await guest.getByLabel("Room code").inputValue(), other.code);
+  console.log(`Passed ${mode} mesh calls, entry retries, stalled media, one-sided ICE restart, pause/stop across host refresh, guest delivery, editor audio and invite checks.`);
+} finally {
+  try {
+    for (const { page, session } of hosts) {
+      const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem("cowork.room") ?? "null")?.credentials);
+      await page.request.post(new URL(`/api/rooms/${session.code}`, origin).href, {
+        headers: { Authorization: `Bearer ${session.token}`, "X-Cowork-Connection": String(saved?.connectionVersion ?? session.connectionVersion) },
+        data: { action: "end" }, failOnStatusCode: true,
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+}

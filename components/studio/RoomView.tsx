@@ -12,11 +12,17 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import type { PeerMediaState } from "@/lib/room/client";
 import type { RoomParticipant } from "@/lib/room/protocol";
 import { initials, type Layout } from "./session";
 import type { StudioModel } from "./useStudio";
 import type { Sources } from "./useLocalSources";
 import { ActiveRecordingButtons, DeviceControls, MediaTrack, RecordingClock } from "./CaptureControls";
+
+const mediaLabels: Record<PeerMediaState, string> = {
+  connecting: "Connecting call…", connected: "Call connected", reconnecting: "Call interrupted · reconnecting…",
+  unavailable: "Call unavailable", "waiting-media": "Waiting for media…", "missing-media": "Some media hasn’t arrived",
+};
 
 const layouts = [
   { value: "auto", label: "Auto", icon: Monitor },
@@ -57,7 +63,7 @@ export default function RoomView({ model, onOpenEditor }: {
   const sharing = approved.find((participant) => sourcesFor(participant)?.screen);
   const sharingTrack = sharing && sourcesFor(sharing)?.screen;
   const screenOccupied = approved.some((participant) => participant.id !== ownId
-    && (participant.sources.includes("screen") || remoteSources[participant.id]?.screen));
+    && ((participant.online !== false && participant.sources.includes("screen")) || remoteSources[participant.id]?.screen));
   const spotlight = approved.find(({ id }) => id === stage.focusPeerId) ?? approved[0];
   const showScreen = sharingTrack && (stage.layout === "auto" || stage.layout === "pip");
   const stageFormat = showScreen ? stage.layout === "pip" ? "pip" : "screen" : stage.layout === "focus" ? "focus" : "grid";
@@ -94,8 +100,8 @@ export default function RoomView({ model, onOpenEditor }: {
       <header className="studio-header"><Brand linked={false} /><span className="studio-header-note"><LockKeyhole size={13} /> Private room</span></header>
       <section className="waiting-panel">
         <div className="studio-header-note"><span className="status-dot" /> Room {room.code}</div>
-        <h1>{self ? "Waiting for the host." : "Room unavailable."}</h1>
-        <p>{self ? "You’ll enter automatically once the host approves your request." : "This room has closed or the host removed your access."}</p>
+        <h1>{!self ? "Room unavailable." : snapshot.hostOnline === false ? "The host is offline." : "Waiting for the host."}</h1>
+        <p>{!self ? "This room has closed or the host removed your access." : snapshot.hostOnline === false ? "Your request is still here. The host can approve it when they reconnect." : "You’ll enter automatically once the host approves your request."}</p>
         {model.reconnecting && <p role="status">Reconnecting to the room…</p>}
         {model.error && <p className="studio-error" role="alert">{model.error}</p>}
         <Button variant="secondary" onClick={() => void model.leave()}><LogOut size={16} /> Leave room</Button>
@@ -139,10 +145,6 @@ export default function RoomView({ model, onOpenEditor }: {
                 </div>
               )}
             </div>
-            {approved.filter((participant) => participant.id !== ownId).map((participant) => {
-              const input = sourcesFor(participant);
-              return <div key={participant.id} className="remote-audio">{input?.microphone && <MediaTrack track={input.microphone} audio />}{input?.screenAudio && <MediaTrack track={input.screenAudio} audio />}</div>;
-            })}
             {model.reconnecting && <p className="studio-header-note" role="status"><span className="status-dot" /> {isRecording ? "Reconnecting. This take stays on this device." : "Reconnecting to the room…"}</p>}
             {model.error && <div className="studio-error room-error" role="alert"><span>{model.error}</span><Button variant="bare" type="button" aria-label="Dismiss message" onClick={() => model.setError("")}><X size={16} /></Button></div>}
             {!host && takeState === "finished" && (
@@ -167,13 +169,19 @@ export default function RoomView({ model, onOpenEditor }: {
             <section className="side-section">
               <h2>In the room <span className="side-count">{approved.length}/5</span></h2>
               <ul className="participant-list">
-                {approved.map((participant) => (
-                  <li key={participant.id}>
-                    <span className="participant-initial">{initials(participant.name)}</span>
-                    <span className="side-person"><strong>{participant.name}{participant.id === ownId ? " (you)" : ""}</strong><small>{participant.role === "host" ? "Host" : transfer[participant.id] === "saved" ? "Tracks saved" : transfer[participant.id] === "transferring" ? "Sending tracks" : transfer[participant.id] === "incomplete" ? "Incomplete transfer" : "Guest"}</small></span>
-                    {host && participant.role === "guest" && <Button variant="bare" type="button" className="remove-person" aria-label={`Remove ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={14} /></Button>}
-                  </li>
-                ))}
+                {approved.map((participant) => {
+                  const state = model.peerStates[participant.id] ?? "connecting";
+                  const media = state === "unavailable" && !room.relayConfigured ? "Call unavailable · no relay configured" : mediaLabels[state];
+                  return (
+                    <li key={participant.id}>
+                      <span className="participant-initial">{initials(participant.name)}</span>
+                      <span className="side-person"><strong>{participant.name}{participant.id === ownId ? " (you)" : ""}</strong><small>{participant.role === "host" ? "Host" : transfer[participant.id] === "saved" ? "Tracks saved" : transfer[participant.id] === "transferring" ? "Sending tracks" : transfer[participant.id] === "incomplete" ? "Incomplete transfer" : "Guest"}</small>
+                        {participant.id !== ownId && <small role="status">{participant.role === "host" && snapshot.hostOnline === false ? "Host signaling offline · " : ""}{media}</small>}
+                      </span>
+                      {host && participant.role === "guest" && <Button variant="bare" type="button" className="remove-person" aria-label={`Remove ${participant.name}`} onClick={() => void model.moderate(participant.id, false)}><X size={14} /></Button>}
+                    </li>
+                  );
+                })}
               </ul>
               {!locked && !isRecording && <form className="room-name-form" onSubmit={async (event) => {
                 event.preventDefault();

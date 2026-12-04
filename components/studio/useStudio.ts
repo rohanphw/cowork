@@ -5,15 +5,14 @@ import {
   connectRecordingChannel, createRecorder, getProject, listTracks, saveProject, type TransferStatus,
 } from "@/lib/recording";
 import { finishTrack } from "@/lib/recording/storage";
-import { canRetryRoomRequest, RoomConnection } from "@/lib/room/client";
-import { ROOM_SOURCES, type RoomSnapshot } from "@/lib/room/protocol";
-import { getGuestSession, getSession, readCommand, removeGuestSession, saveGuestSession, setSession, type CaptureTiming, type Layout, type LocalProject, type RoomCommand, type StudioStage } from "./session";
+import { canRetryRoomRequest, RoomConnection, roomSessionExpired, type PeerMediaState } from "@/lib/room/client";
+import { normalizeRoomCode, ROOM_SOURCES, type RoomSnapshot } from "@/lib/room/protocol";
+import { getGuestSession, getSession, readCommand, removeGuestSession, saveGuestSession, setSession, type CaptureControl, type CaptureTiming, type Layout, type LocalProject, type RoomCommand, type StudioStage, type Session } from "./session";
 import { useLocalSources, type Device, type Sources } from "./useLocalSources";
 
 type RemoteSources = Record<string, Sources>;
 type RoomState = "idle" | "connecting" | "ready";
 type TakeState = "idle" | "arming" | "recording" | "paused" | "finishing" | "finished";
-type CaptureControl = Extract<RoomCommand, { type: "capture" | "stop" }>;
 const roomControlLeadMs = 1_250;
 const trackKind = { camera: "camera", microphone: "microphone", screen: "screen", screenAudio: "screen-audio" } as const;
 const devices = ["camera", "microphone", "screen"] as const;
@@ -27,7 +26,10 @@ function recordedTime(project: LocalProject, now: number) {
   return elapsedMs + (paused ? 0 : Math.max(0, now - at));
 }
 
-export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean) {
+export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean, inviteCode: string) {
+  const mounted = useRef(true);
+  const captureIntent = useRef<CaptureControl | undefined>(undefined);
+  const restoringDevices = useRef<Device[] | undefined>(undefined);
   const activeRoom = useRef<RoomConnection | null>(null);
   const channels = useRef(new Map<string, RTCDataChannel>());
   const bindings = useRef(new Map<string, { channel: RTCDataChannel; binding: ReturnType<typeof connectRecordingChannel> }>());
@@ -39,7 +41,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const captureLabel = useRef("");
   const sourcesRef = useRef<Sources>({});
   const stageRef = useRef<StudioStage>({ layout: "auto" });
-  const finishing = useRef(false);
+  const finishing = useRef<Promise<void> | null>(null);
   const leaving = useRef(false);
   const connections = useRef(new Map<string, number>());
   const [room, setRoom] = useState<RoomConnection | null>(null);
@@ -48,6 +50,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const [reconnecting, setReconnecting] = useState(false);
   const [takeState, setTakeState] = useState<TakeState>("idle");
   const [error, setError] = useState("");
+  const [peerStates, setPeerStates] = useState<Record<string, PeerMediaState>>({});
   const [remoteSources, setRemoteSources] = useState<RemoteSources>({});
   const [transfer, setTransfer] = useState<Record<string, TransferStatus>>({});
   const [expected, setExpected] = useState<string[]>([]);
@@ -58,6 +61,9 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const [endingRoom, setEndingRoom] = useState(false);
 
   const local = useLocalSources((sources) => {
+    if (restoringDevices.current) {
+      restoringDevices.current = restoringDevices.current.filter((device) => !sourcesRef.current[device] || Boolean(sources[device]));
+    }
     sourcesRef.current = sources;
     const current = activeRoom.current;
     if (current) {
@@ -107,7 +113,8 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   }
 
   function persistSession(current: RoomConnection, projectId?: string) {
-    const session = { credentials: current.credentials, projectId, devices: devices.filter((device) => sourcesRef.current[device]) };
+    const session = { credentials: current.credentials, projectId, stage: stageRef.current,
+      intent: captureIntent.current?.id === projectId ? captureIntent.current : undefined, devices: restoringDevices.current ?? devices.filter((device) => sourcesRef.current[device]) };
     setSession(session);
     if (current.role === "guest") saveGuestSession(session, current.snapshot.expiresAt);
   }
@@ -160,6 +167,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   }
 
   async function startTake(current: RoomConnection | null, command: Extract<RoomCommand, { type: "start" }>, label: string) {
+    if (activeProject.current && activeProject.current.startedAt > command.startedAt) return;
     if (activeProject.current?.id === command.id) {
       if (command.capture) scheduleControl({ type: "capture", id: command.id, capture: command.capture }, current);
       return;
@@ -192,30 +200,33 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     if (activeProject.current === project && !finishing.current && !recorder.current && !startTimer.current) scheduleRecorder(project, current);
   }
 
-  async function finishTake(durationMs: number, openEditor: boolean) {
+  function finishTake(durationMs: number, openEditor: boolean) {
+    if (finishing.current) return finishing.current;
     const project = activeProject.current;
-    if (!project || project.closed || finishing.current) return;
-    finishing.current = true;
-    setClock({ at: Date.now(), elapsedMs: durationMs });
-    setTakeState("finishing");
-    try {
-      await sealRecording(durationMs);
-      const closed: LocalProject = { ...project, durationMs: Math.max(1, durationMs), closed: true };
-      await saveProject(closed);
-      activeProject.current = closed;
-      setLastProject(closed);
-      if (closed.owner === "guest") {
-        for (const { binding } of bindings.current.values()) binding.finish();
+    if (!project || project.closed) return;
+    finishing.current = (async () => {
+      setClock({ at: Date.now(), elapsedMs: durationMs });
+      setTakeState("finishing");
+      try {
+        await sealRecording(durationMs);
+        const closed: LocalProject = { ...project, durationMs: Math.max(1, durationMs), closed: true };
+        await saveProject(closed);
+        activeProject.current = closed;
+        setLastProject(closed);
+        if (closed.owner === "guest") {
+          for (const { binding } of bindings.current.values()) binding.finish();
+        }
+        setTakeState("finished");
+        if (!activeRoom.current) local.clear();
+        if (openEditor) onEdit(closed);
+      } catch (cause) {
+        setTakeState("recording");
+        setError(cause instanceof Error ? cause.message : "Cowork couldn’t save this take.");
+      } finally {
+        finishing.current = null;
       }
-      setTakeState("finished");
-      if (!activeRoom.current) local.clear();
-      if (openEditor) onEdit(closed);
-    } catch (cause) {
-      setTakeState("recording");
-      setError(cause instanceof Error ? cause.message : "Cowork couldn’t save this take.");
-    } finally {
-      finishing.current = false;
-    }
+    })();
+    return finishing.current;
   }
 
   function clearScheduled() {
@@ -238,6 +249,8 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       clearScheduled();
     }
 
+    captureIntent.current = command;
+    if (current) persistSession(current, project.id);
     const apply = () => {
       clearScheduled();
       if (activeProject.current !== project || project.closed || finishing.current) return;
@@ -267,7 +280,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       await current.sendControl({ type: "stop", id: project.id, durationMs: project.durationMs });
       return;
     }
-    const pending = scheduled.current?.command;
+    const pending = scheduled.current?.command ?? captureIntent.current;
     await current.sendControl({ type: "start", id: project.id, title: project.title, startedAt: project.startedAt, capture: project.capture });
     if (pending?.id === project.id) await current.sendControl(pending);
   }
@@ -278,27 +291,50 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         setSnapshot(next);
         const current = activeRoom.current;
         const project = activeProject.current;
-        let announce = false;
-        let announceRecording = false;
-        for (const participant of next.participants) {
-          const previous = connections.current.get(participant.id);
-          connections.current.set(participant.id, participant.connectionVersion);
-          if (previous === undefined || previous === participant.connectionVersion || participant.status !== "approved") continue;
-          announce = true;
-          announceRecording ||= participant.id === current?.participantId || Boolean(project?.guestIds?.includes(participant.id));
+        const approved = next.participants.filter((p) => p.status === "approved");
+        const changed = approved.filter((p) => connections.current.get(p.id) !== p.connectionVersion);
+        connections.current = new Map(approved.map((p) => [p.id, p.connectionVersion]));
+        if (!current || !changed.length) return;
+        if (changed.some((p) => p.id === current.participantId)) persistSession(current, project?.id);
+        if (current.role !== "host" || !approved.some((p) => p.role === "guest")) return;
+        // Approval may have committed even when the host never received its HTTP response.
+        if (project && !project.closed) {
+          const added = approved.filter((p) => p.role === "guest" && !project.guestIds?.includes(p.id));
+          if (added.length) {
+            project.guestIds = [...(project.guestIds ?? []), ...added.map((p) => p.id)];
+            setExpected(project.guestIds);
+            void saveProject(project).catch((cause: Error) => setError(cause.message));
+          }
         }
-        if (current?.role === "host" && announce) {
-          void current.sendControl({ type: "layout", ...stageRef.current }).then(() => {
-            if (project && announceRecording && activeProject.current?.id === project.id) return announceTake(current, activeProject.current);
-          }).catch((cause: Error) => setError(cause.message));
+        void current.sendControl({ type: "layout", ...stageRef.current }).then(() => {
+          if (activeRoom.current === current && activeProject.current) return announceTake(current, activeProject.current);
+        }).catch((cause: Error) => setError(cause.message));
+      },
+      onPeerState(peerId, state) {
+        if (!mounted.current) return;
+        if (state === null) {
+          channels.current.delete(peerId);
+          bindings.current.get(peerId)?.binding.dispose();
+          bindings.current.delete(peerId);
+          if (activeProject.current?.guestIds?.includes(peerId))
+            setTransfer((previous) => previous[peerId] === "saved" ? previous : { ...previous, [peerId]: "disconnected" });
         }
+        setPeerStates((previous) => {
+          const next = { ...previous };
+          if (state) next[peerId] = state;
+          else delete next[peerId];
+          return next;
+        });
       },
       onTrack(peerId, source, track) {
         setRemoteSources((previous) => {
           const tracks = { ...previous[peerId] };
           if (track) tracks[source] = track;
           else delete tracks[source];
-          return { ...previous, [peerId]: tracks };
+          if (Object.keys(tracks).length) return { ...previous, [peerId]: tracks };
+          const remaining = { ...previous };
+          delete remaining[peerId];
+          return remaining;
         });
       },
       onChannel(peerId, channel) {
@@ -324,19 +360,17 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         if (sourcesRef.current.screen) void local.toggle("screen");
       },
       onClose(cause) {
+        if (!mounted.current) return;
         const current = activeRoom.current;
         if (!current) return;
         const pendingStop = scheduled.current?.command;
         clearScheduled();
         activeRoom.current = null;
         const project = activeProject.current;
-        if (project && !project.closed) {
-          const duration = pendingStop?.type === "stop" ? pendingStop.durationMs : recordedTime(project, Date.now() + current.serverTimeOffset);
-          void finishTake(duration, current.role === "host");
-        } else {
-          local.clear();
-          activeProject.current = null;
-        }
+        const duration = pendingStop?.type === "stop" ? pendingStop.durationMs
+          : project ? recordedTime(project, Date.now() + current.serverTimeOffset) : 0;
+        const saving = project && !project.closed ? finishTake(duration, current.role === "host") : undefined;
+        local.clear();
         resetBindings();
         channels.current.clear();
         connections.current.clear();
@@ -344,7 +378,12 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         setRoom(null);
         setSnapshot(null);
         setRemoteSources({});
-        setRoomState("idle");
+        setRoomState(saving ? "connecting" : "idle");
+        void Promise.resolve(saving).then(() => {
+          if (!mounted.current || activeRoom.current) return;
+          activeProject.current = null;
+          setRoomState("idle");
+        });
         setReconnecting(false);
         setExpected([]);
         setTransfer({});
@@ -356,7 +395,18 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   }
 
   function adopt(connection: RoomConnection) {
+    restoringDevices.current = undefined;
+    captureIntent.current = undefined;
     activeRoom.current = connection;
+    rememberStage("auto");
+    setSnapshot(connection.snapshot);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("code") && (url.searchParams.get("code") !== connection.code || connection.role === "host")) {
+      url.searchParams.set("mode", connection.role === "host" ? "host" : "join");
+      if (connection.role === "guest") url.searchParams.set("code", connection.code);
+      else url.searchParams.delete("code");
+      window.history.replaceState(window.history.state, "", url);
+    }
     setRoom(connection);
     setRoomState("ready");
     setReconnecting(false);
@@ -365,10 +415,10 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     connection.setSources(sourcesRef.current);
   }
 
-  async function restoreProject(project: LocalProject, connection: RoomConnection, previousDevices?: Device[]) {
+  async function restoreProject(project: LocalProject, connection: RoomConnection, saved: Session) {
     attachProject(project, connection);
     const lastCut = project.cuts?.at(-1);
-    if (lastCut) rememberStage(lastCut.layout, lastCut.focusPeerId, lastCut.hideNames);
+    if (!saved.stage && lastCut) rememberStage(lastCut.layout, lastCut.focusPeerId, lastCut.hideNames);
     setExpected(project.guestIds ?? []);
     if (project.closed) {
       setTakeState("finished");
@@ -384,15 +434,36 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       }
       if (activeProject.current !== project || activeRoom.current !== connection || finishing.current) return;
       captureLabel.current = connection.snapshot.participants.find((member) => member.id === connection.participantId)?.name ?? "Participant";
-      if (!recorder.current && !startTimer.current) scheduleRecorder(project, connection);
-      if (!Array.isArray(previousDevices)) {
-        setError("Reconnected to this take. Turn on the devices you want to keep recording.");
-        return;
-      }
-      if (previousDevices.includes("screen")) setError("Reconnected to this take. Share your screen again to keep recording it.");
+      if (saved.intent?.id === project.id) scheduleControl(saved.intent, connection);
+      if (!finishing.current && !recorder.current && !startTimer.current) scheduleRecorder(project, connection);
+    }
+  }
+
+  async function resumeSession(saved: Session, name?: string) {
+    const project = saved.projectId ? await getProject(saved.projectId) : undefined;
+    if (!mounted.current) return;
+    const connection = await RoomConnection.resume(saved.credentials, callbacks(name));
+    if (!mounted.current) { connection.close(); return; }
+    adopt(connection);
+    // Preserve the intended devices while recovery or a permission prompt is pending.
+    restoringDevices.current = saved.devices;
+    captureIntent.current = saved.intent;
+    if (saved.stage) rememberStage(saved.stage.layout, saved.stage.focusPeerId, saved.stage.hideNames);
+    persistSession(connection, project?.id);
+    try {
+      if (project) await restoreProject(project, connection, saved);
+      if (activeRoom.current !== connection) return;
+      if (connection.snapshot.participants.find((person) => person.id === connection.participantId)?.status !== "approved") return;
+      if (!saved.devices && project && !project.closed) setError("Reconnected to this take. Turn on the devices you want to keep recording.");
+      if (saved.devices?.includes("screen")) setError("Reconnected. Share your screen again to resume screen sharing.");
       for (const device of ["camera", "microphone"] as const) {
-        if (activeProject.current !== project || activeRoom.current !== connection || finishing.current) return;
-        if (previousDevices.includes(device)) await local.enable(device);
+        if (activeRoom.current !== connection) return;
+        if (restoringDevices.current?.includes(device)) await local.enable(device);
+      }
+    } finally {
+      if (activeRoom.current === connection) {
+        restoringDevices.current = undefined;
+        persistSession(connection, activeProject.current?.id);
       }
     }
   }
@@ -406,21 +477,18 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
         const previous = getGuestSession(code);
         if (previous) {
           try {
-            const project = previous.projectId ? await getProject(previous.projectId) : undefined;
-            const connection = await RoomConnection.resume(previous.credentials, callbacks(name));
-            adopt(connection);
-            persistSession(connection, project?.id);
-            if (project) await restoreProject(project, connection, previous.devices);
+            await resumeSession(previous, name);
             return;
           } catch (cause) {
-            if (canRetryRoomRequest(cause)) throw cause;
-            removeGuestSession(code);
+            if (!roomSessionExpired(cause)) throw cause;
+            removeGuestSession(previous.credentials);
           }
         }
       }
       const connection = mode === "host"
         ? await RoomConnection.create(name, callbacks(name))
         : await RoomConnection.join(code, name, callbacks(name));
+      if (!mounted.current) { connection.close(); return; }
       adopt(connection);
       persistSession(connection);
     } catch (cause) {
@@ -432,25 +500,26 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   const restore = useEffectEvent(async () => {
     if (solo) return;
     const session = getSession();
-    if (!session) return;
+    if (!session || (inviteCode && normalizeRoomCode(inviteCode) !== session.credentials.code)) return;
     setRoomState("connecting");
     try {
-      const project = session.projectId ? await getProject(session.projectId) : undefined;
-      const connection = await RoomConnection.resume(session.credentials, callbacks());
-      adopt(connection);
-      persistSession(connection, project?.id);
-      if (project) await restoreProject(project, connection, session.devices);
+      await resumeSession(session);
     } catch (cause) {
       if (canRetryRoomRequest(cause)) setError("Couldn’t reconnect to your room. Reload to try again, or open your saved footage in My projects.");
-      else setSession();
+      else {
+        if (roomSessionExpired(cause)) setSession();
+        setError(cause instanceof Error ? cause.message : "Couldn’t reopen the room.");
+      }
       setRoomState("idle");
     }
   });
 
   useEffect(() => {
+    mounted.current = true;
     const task = setTimeout(() => { void restore(); }, 0);
     const bindingMap = bindings.current;
     return () => {
+      mounted.current = false;
       clearTimeout(task);
       if (startTimer.current) clearTimeout(startTimer.current);
       if (scheduled.current) clearTimeout(scheduled.current.timer);
@@ -526,6 +595,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     const current = activeRoom.current;
     if (!current || current.role !== "host") return;
     rememberStage(layout, focusPeerId, hideNames);
+    persistSession(current, activeProject.current?.id);
     const project = activeProject.current;
     if (project && !project.closed) {
       const timeMs = Math.round(recordedTime(project, Date.now() + current.serverTimeOffset));
@@ -556,14 +626,6 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
     try {
       if (approve) {
         await current.approve(peerId);
-        await current.sendControl({ type: "layout", ...stageRef.current });
-        const project = activeProject.current;
-        if (project && !project.closed) {
-          project.guestIds = [...new Set([...(project.guestIds ?? []), peerId])];
-          setExpected(project.guestIds);
-          await saveProject(project);
-          await announceTake(current, project);
-        }
       } else {
         await current.deny(peerId);
         const project = activeProject.current;
@@ -599,7 +661,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
       } else if (activeProject.current && guestStatus !== "saved") {
         current.close();
       } else {
-        removeGuestSession(current.code);
+        removeGuestSession(current.credentials);
         await current.leave().catch(() => current.close());
       }
       resetBindings();
@@ -642,7 +704,7 @@ export function useStudio(onEdit: (project: LocalProject) => void, solo: boolean
   }, [hasUnfinished]);
 
   return {
-    local, room, snapshot, roomState, reconnecting, takeState, error, setError, remoteSources, transfer, stage, clock, pendingAction,
+    local, room, snapshot, roomState, reconnecting, peerStates, takeState, error, setError, remoteSources, transfer, stage, clock, pendingAction,
     lastProject, pending, guestCount: expected.length, interrupted, guestStatus, hasUnfinished, endingRoom,
     enter, start, stop, togglePause, chooseLayout, rename, moderate, leave,
   };

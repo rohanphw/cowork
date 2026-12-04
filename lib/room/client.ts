@@ -17,7 +17,10 @@ import {
 
 type RoomSources = Partial<Record<RoomSource, MediaStreamTrack | null>>;
 
+export type PeerMediaState = "connecting" | "connected" | "reconnecting" | "unavailable" | "waiting-media" | "missing-media";
+
 interface RoomCallbacks {
+  onPeerState?(peerId: string, state: PeerMediaState | null): void;
   onRoom?(snapshot: RoomSnapshot): void;
   onTrack?(peerId: string, source: RoomSource, track: MediaStreamTrack | null): void;
   onChannel?(peerId: string, channel: RTCDataChannel): void;
@@ -28,6 +31,14 @@ interface RoomCallbacks {
   onClose?(reason: Error): void;
 }
 
+type Reception = {
+  receiver: RTCRtpReceiver;
+  since: number;
+  lastProgress: number;
+  count?: number;
+  flowing: boolean;
+};
+
 type Peer = {
   id: string;
   version: number;
@@ -37,11 +48,19 @@ type Peer = {
   transceivers: Partial<Record<RoomSource, RTCRtpTransceiver>>;
   activeSources: Set<RoomSource>;
   visibleTracks: RoomSources;
+  mediaState?: PeerMediaState;
+  waitingSince: number;
+  nextIceAttempt: number;
+  reception: Map<RoomSource, Reception>;
+  mediaTimer?: ReturnType<typeof setTimeout>;
+  supportsRestart: boolean;
+  offerId: number;
+  checkingMedia: boolean;
   candidates: RTCIceCandidateInit[];
   signalQueue: Promise<void>;
   sourceQueue: Promise<void>;
+  retrySourcesAt?: number;
   negotiating: boolean;
-  restartTimer?: ReturnType<typeof setTimeout>;
   offerTimer?: ReturnType<typeof setTimeout>;
 };
 
@@ -50,6 +69,7 @@ const POLL_DELAY = 550;
 const MAX_POLL_DELAY = 2500;
 const REQUEST_TIMEOUT = 7_000;
 const RESTART_DELAY = 4500;
+const MEDIA_TIMEOUT = 15_000;
 const MAX_QUEUED_CANDIDATES = 128;
 const VIDEO_BITRATE = { camera: 650_000, screen: 1_500_000 };
 
@@ -65,6 +85,10 @@ class RoomRequestError extends Error {
 
 export function canRetryRoomRequest(error: unknown) {
   return error instanceof RoomRequestError && error.retryable;
+}
+
+export function roomSessionExpired(error: unknown) {
+  return error instanceof RoomRequestError && [401, 403, 404, 410].includes(error.status);
 }
 
 function jsonPost(data: Record<string, unknown>, headers: Record<string, string> = {}): RequestInit {
@@ -120,6 +144,27 @@ function path(code: string) {
   return `/api/rooms/${encodeURIComponent(normalizeRoomCode(code))}`;
 }
 
+// Keep the intent until an ambiguous network response has been resolved, including across a reload.
+const entryRequests = new Map<string, { session: string; id: string }>();
+function entryRequestId(key: string, session: string) {
+  const pending = entryRequests.get(key);
+  if (pending?.session === session) return pending.id;
+  let id: string = crypto.randomUUID();
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if ((saved?.session ?? saved?.code) === session && typeof saved.id === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(saved.id)) id = saved.id;
+    sessionStorage.setItem(key, JSON.stringify({ session, id }));
+  } catch { /* The in-memory key still covers retries in this tab. */ }
+  entryRequests.set(key, { session, id });
+  return id;
+}
+
+function finishEntryRequest(key: string) {
+  entryRequests.delete(key);
+  try { sessionStorage.removeItem(key); } catch {}
+}
+
 export class RoomConnection {
   readonly code: string;
   readonly role: RoomRole;
@@ -143,8 +188,10 @@ export class RoomConnection {
   private pollFailures = 0;
   private resyncId?: string;
   private sources: RoomSources = {};
+  private readonly sourceListeners = new Map<RoomSource, AbortController>();
   private presence: string | undefined = "";
   private screenApproved = false;
+  private presenceRevision = 0;
   private publishingPresence = false;
   private controlQueue = Promise.resolve();
 
@@ -153,7 +200,7 @@ export class RoomConnection {
     this.role = session.role;
     this.participantId = session.participantId;
     this.hostId = session.hostId;
-    this.credentials = { code: session.code, token: session.token };
+    this.credentials = { code: session.code, token: session.token, connectionVersion: session.connectionVersion };
     this.version = session.connectionVersion;
     this.snapshot = session.snapshot;
     this.callbacks = callbacks;
@@ -168,34 +215,45 @@ export class RoomConnection {
   static async create(name: string, callbacks: RoomCallbacks = {}) {
     checkBrowser();
     const requestedAt = Date.now();
-    const session = await api<RoomSession>("/api/rooms", jsonPost({ action: "create", name }));
+    const requestId = entryRequestId("cowork.pending-create", name);
+    const session = await retryRequest(() => api<RoomSession>("/api/rooms", jsonPost({ action: "create", name, requestId }))).catch((error) => {
+      if (!canRetryRoomRequest(error)) finishEntryRequest("cowork.pending-create");
+      throw error;
+    });
+    finishEntryRequest("cowork.pending-create");
     return new RoomConnection(session, callbacks, requestedAt);
   }
 
   static async join(code: string, name: string, callbacks: RoomCallbacks = {}) {
     checkBrowser();
     const requestedAt = Date.now();
-    const session = await api<RoomSession>("/api/rooms", jsonPost({ action: "join", code, name }));
+    const requestId = entryRequestId("cowork.pending-join", normalizeRoomCode(code));
+    const session = await retryRequest(() => api<RoomSession>("/api/rooms", jsonPost({ action: "join", code, name, requestId }))).catch((error) => {
+      if (!canRetryRoomRequest(error)) finishEntryRequest("cowork.pending-join");
+      throw error;
+    });
+    finishEntryRequest("cowork.pending-join");
     return new RoomConnection(session, callbacks, requestedAt);
   }
 
   static async resume(credentials: RoomCredentials, callbacks: RoomCallbacks = {}) {
     checkBrowser();
     const requestedAt = Date.now();
-    const session = await retryRequest(() => api<RoomSession>(path(credentials.code), jsonPost(
-      { action: "resume" },
-      { Authorization: `Bearer ${credentials.token}` },
-    )));
+    const resumeId = entryRequestId("cowork.pending-resume", `${credentials.code}.${credentials.connectionVersion ?? 0}`);
+    const headers: Record<string, string> = { Authorization: `Bearer ${credentials.token}` };
+    if (credentials.connectionVersion !== undefined) headers["X-Cowork-Connection"] = String(credentials.connectionVersion);
+    const session = await retryRequest(() => api<RoomSession>(path(credentials.code), jsonPost({ action: "resume", resumeId }, headers)));
+    // The next successful adoption persists the new version. A refresh in between can still replay this intent.
     return new RoomConnection(session, callbacks, requestedAt);
   }
 
   async approve(id: string) {
-    await this.action({ action: "approve", id });
+    await retryRequest(() => this.action({ action: "approve", id }), this.abort.signal);
     this.refresh();
   }
 
   async deny(id: string) {
-    await this.action({ action: "deny", id });
+    await retryRequest(() => this.action({ action: "deny", id }), this.abort.signal);
     this.refresh();
   }
 
@@ -219,18 +277,28 @@ export class RoomConnection {
   }
 
   setSources(sources: RoomSources) {
+    if (this.closed) return;
     const updated: RoomSources = {};
     for (const source of ROOM_SOURCES) {
       const track = sources[source];
-      if (track?.kind !== SOURCE_KIND[source] || track.readyState !== "live") continue;
-      if (track !== this.sources[source]) {
-        track.addEventListener("ended", () => {
-          if (this.sources[source] === track) this.setSources({ ...this.sources, [source]: null });
-        }, { once: true, signal: this.abort.signal });
-      }
-      updated[source] = track;
+      if (track?.kind === SOURCE_KIND[source] && track.readyState === "live") updated[source] = track;
     }
     if (!updated.screen) delete updated.screenAudio;
+    for (const source of ROOM_SOURCES) {
+      const track = updated[source];
+      if (track === this.sources[source]) continue;
+      this.sourceListeners.get(source)?.abort();
+      this.sourceListeners.delete(source);
+      if (track) {
+        const controller = new AbortController();
+        this.sourceListeners.set(source, controller);
+        track.addEventListener("ended", () => this.setSources({ ...this.sources, [source]: null }), { once: true, signal: controller.signal });
+      }
+    }
+    if (this.sources.screen !== updated.screen) {
+      this.screenApproved = false;
+      this.presence = undefined;
+    }
     this.sources = updated;
     for (const peer of this.peers.values()) this.updateSenders(peer);
     this.publishPresence();
@@ -241,6 +309,9 @@ export class RoomConnection {
     this.closed = true;
     clearTimeout(this.timer);
     this.abort.abort();
+    for (const controller of this.sourceListeners.values()) controller.abort();
+    this.sourceListeners.clear();
+    this.sources = {};
     for (const peer of this.peers.values()) this.closePeer(peer);
   }
 
@@ -289,7 +360,7 @@ export class RoomConnection {
 
   private notifyRoom(snapshot: RoomSnapshot) {
     this.snapshot = snapshot;
-    const fingerprint = JSON.stringify(snapshot.participants);
+    const fingerprint = JSON.stringify([snapshot.hostOnline, snapshot.participants]);
     if (fingerprint === this.fingerprint) return;
     this.fingerprint = fingerprint;
     this.callbacks.onRoom?.(snapshot);
@@ -312,7 +383,8 @@ export class RoomConnection {
         this.pollFailures = 0;
         return;
       }
-      const params = new URLSearchParams({ after: String(this.cursor), ice: this.iceServers ? "0" : "1" });
+      const presenceRevision = this.presenceRevision;
+      const params = new URLSearchParams({ after: String(this.cursor), ice: this.iceServers ? "0" : "1", restart: "1" });
       const reply = await api<RoomPoll>(`${path(this.code)}?${params}`, {
         signal: this.abort.signal,
         headers: this.headers(),
@@ -322,6 +394,13 @@ export class RoomConnection {
       this.pollFailures = 0;
       this.updateClock(reply.snapshot.serverTime, requestedAt);
       if (reply.iceServers) this.iceServers = reply.iceServers;
+      if (reply.iceConfigInvalid && this.role === "host") this.report(new Error("Some ICE settings are invalid. Check the STUN and TURN URLs and relay secret."));
+      if (presenceRevision === this.presenceRevision && this.screenApproved
+        && reply.snapshot.participants.some((p) => p.id !== this.participantId && p.sources.includes("screen"))) {
+        this.screenApproved = false;
+        this.setSources({ ...this.sources, screen: null, screenAudio: null });
+        this.callbacks.onScreenRejected?.(new Error("Another participant started sharing while you were offline."));
+      }
       this.notifyRoom(reply.snapshot);
       this.publishPresence();
       this.reconcilePeers();
@@ -337,7 +416,7 @@ export class RoomConnection {
       if (this.closed) return;
       if (error instanceof RoomRequestError && error.code === "room_events_missed") {
         this.resyncId = crypto.randomUUID();
-      } else if (error instanceof RoomRequestError && [401, 403, 404, 409].includes(error.status)) {
+      } else if (error instanceof RoomRequestError && [401, 403, 404, 409, 410].includes(error.status)) {
         this.close();
         this.callbacks.onClose?.(error);
         return;
@@ -355,7 +434,9 @@ export class RoomConnection {
     const session = await this.action<RoomSession>({ action: "resume", resyncId });
     if (this.closed) return;
     this.resyncId = undefined;
+    this.iceServers = undefined;
     this.version = session.connectionVersion;
+    this.credentials.connectionVersion = this.version;
     this.cursor = 0;
     this.presence = "";
     this.screenApproved = false;
@@ -370,17 +451,24 @@ export class RoomConnection {
     const presence = sources.join(",");
     if (presence === this.presence) return;
     const version = this.version;
+    const screen = this.sources.screen;
     this.publishingPresence = true;
     let reconcile = false;
     void this.action({ action: "sources", sources }).then(() => {
       if (this.closed || version !== this.version) return;
-      this.presence = presence;
-      this.screenApproved = sources.includes("screen");
+      this.presenceRevision++;
+      this.presence = screen === this.sources.screen ? presence : undefined;
+      this.screenApproved = Boolean(screen && screen === this.sources.screen);
       for (const peer of this.peers.values()) this.updateSenders(peer);
       reconcile = true;
     }).catch((error: unknown) => {
       if (this.closed || version !== this.version) return;
       if (error instanceof RoomRequestError && error.status === 423) {
+        if (screen !== this.sources.screen) {
+          this.presence = undefined;
+          reconcile = true;
+          return;
+        }
         this.setSources({ ...this.sources, screen: null, screenAudio: null });
         if (this.callbacks.onScreenRejected) this.callbacks.onScreenRejected(error);
         else this.report(error);
@@ -391,6 +479,10 @@ export class RoomConnection {
       this.publishingPresence = false;
       if (reconcile) this.publishPresence();
     });
+  }
+
+  get relayConfigured() {
+    return this.iceServers?.some(({ urls }) => [urls].flat().some((url) => /^turns?:/i.test(url))) ?? false;
   }
 
   private reconcilePeers() {
@@ -404,7 +496,12 @@ export class RoomConnection {
     }
     for (const participant of approved.values()) {
       const peer = this.peers.get(participant.id) ?? this.openPeer(participant);
+      peer.supportsRestart = participant.supportsIceRestartRequest === true;
       peer.activeSources = new Set(participant.sources);
+      if (peer.retrySourcesAt && Date.now() >= peer.retrySourcesAt) {
+        peer.retrySourcesAt = undefined;
+        void this.updateSenders(peer);
+      }
       this.syncVisibleTracks(peer);
     }
   }
@@ -421,10 +518,16 @@ export class RoomConnection {
       transceivers: {},
       activeSources: new Set(participant.sources),
       visibleTracks: {},
+      waitingSince: Date.now(),
+      nextIceAttempt: Date.now() + MEDIA_TIMEOUT,
+      reception: new Map(),
+      supportsRestart: participant.supportsIceRestartRequest === true,
+      checkingMedia: false,
       candidates: [],
       signalQueue: Promise.resolve(),
       sourceQueue: Promise.resolve(),
       negotiating: false,
+      offerId: 0,
     };
     this.peers.set(participant.id, peer);
 
@@ -433,22 +536,22 @@ export class RoomConnection {
     };
     pc.ontrack = ({ transceiver }) => {
       const track = transceiver.receiver.track;
-      track.onended = () => this.syncVisibleTracks(peer);
+      track.onmute = track.onunmute = track.onended = () => this.syncVisibleTracks(peer);
       this.syncVisibleTracks(peer);
     };
     pc.ondatachannel = ({ channel }) => {
-      if (hostPair && channel.label === CHANNEL_LABEL) this.bindChannel(peer, channel);
+      if (!this.closed && this.peers.get(peer.id) === peer && hostPair && channel.label === CHANNEL_LABEL) this.bindChannel(peer, channel);
       else channel.close();
     };
     pc.onconnectionstatechange = () => {
       if (this.peers.get(peer.id) !== peer) return;
+      this.syncVisibleTracks(peer);
       if (pc.connectionState === "connected") {
-        clearTimeout(peer.restartTimer);
-        peer.restartTimer = undefined;
+        peer.nextIceAttempt = Date.now() + RESTART_DELAY;
         if (hostPair && initiator) this.ensureRecordingChannel(peer);
         this.limitVideoBitrates(peer);
-      } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
-        this.scheduleRestart(peer);
+      } else if (pc.connectionState === "disconnected") {
+        peer.nextIceAttempt = Date.now() + RESTART_DELAY;
       }
     };
 
@@ -470,7 +573,7 @@ export class RoomConnection {
     peer.channel = channel;
     if (this.role === "guest" && peer.id === this.hostId) {
       channel.addEventListener("message", ({ data }: MessageEvent) => {
-        if (peer.channel !== channel || typeof data !== "string" || !data.startsWith('{"type":"capture-control",')) return;
+        if (this.peers.get(peer.id) !== peer || peer.channel !== channel || typeof data !== "string" || !data.startsWith('{"type":"capture-control",')) return;
         try {
           this.callbacks.onControl?.(JSON.parse(data).data);
         } catch (error) {
@@ -493,22 +596,6 @@ export class RoomConnection {
     this.bindChannel(peer, peer.pc.createDataChannel(CHANNEL_LABEL, { ordered: true }));
   }
 
-  private scheduleRestart(peer: Peer) {
-    if (!peer.initiator || peer.restartTimer || this.peers.get(peer.id) !== peer) return;
-    peer.restartTimer = setTimeout(() => {
-      peer.restartTimer = undefined;
-      const state = peer.pc.connectionState;
-      if (state !== "failed" && state !== "disconnected") return;
-      void this.createOffer(peer, true)
-        .catch((error: unknown) => this.report(error))
-        .finally(() => {
-          if (peer.pc.connectionState === "failed" || peer.pc.connectionState === "disconnected") {
-            this.scheduleRestart(peer);
-          }
-        });
-    }, RESTART_DELAY);
-  }
-
   private async createOffer(peer: Peer, restart = false) {
     const { pc } = peer;
     if (peer.negotiating || this.peers.get(peer.id) !== peer || pc.signalingState !== "stable") return;
@@ -516,13 +603,16 @@ export class RoomConnection {
     try {
       await pc.setLocalDescription(await pc.createOffer(restart ? { iceRestart: true } : undefined));
       if (!pc.localDescription) return;
-      this.sendSignal(peer, { kind: "description", description: pc.localDescription.toJSON() });
+      const offerId = ++peer.offerId;
+      const offer: RoomSignal = { kind: "description", description: pc.localDescription.toJSON(), offerId };
+      const deliver = async () => {
+        await this.sendSignal(peer, offer);
+        if (this.peers.get(peer.id) === peer && peer.offerId === offerId && pc.signalingState === "have-local-offer") {
+          peer.offerTimer = setTimeout(() => void deliver(), 12_000);
+        }
+      };
       clearTimeout(peer.offerTimer);
-      peer.offerTimer = setTimeout(() => {
-        if (this.peers.get(peer.id) !== peer || pc.signalingState !== "have-local-offer") return;
-        void pc.setLocalDescription({ type: "rollback" }).then(() => this.createOffer(peer, restart))
-          .catch((error: unknown) => this.report(error));
-      }, 12_000);
+      void deliver();
     } finally {
       peer.negotiating = false;
     }
@@ -538,9 +628,11 @@ export class RoomConnection {
       if (error instanceof RoomRequestError && [404, 409].includes(error.status)) return;
       this.report(error);
     });
+    return peer.signalQueue;
   }
 
   private async handleEvent(event: RoomEvent) {
+    if (this.closed) return;
     if (event.kind === "control") {
       if (event.from === this.hostId) this.callbacks.onControl?.(event.data);
       return;
@@ -549,18 +641,29 @@ export class RoomConnection {
     const peer = this.peers.get(event.from);
     if (!peer || peer.version !== event.fromVersion) return;
     const { pc } = peer;
+    if (event.signal.kind === "restart") {
+      if (peer.initiator && Date.now() >= peer.nextIceAttempt) {
+        peer.nextIceAttempt = Date.now() + MEDIA_TIMEOUT;
+        await this.createOffer(peer, true);
+      }
+      return;
+    }
     if (event.signal.kind === "candidate") {
       const candidate = event.signal.candidate;
       if (this.candidateMatches(peer, candidate)) await this.addCandidate(peer, candidate);
-      else if (peer.candidates.length < MAX_QUEUED_CANDIDATES) peer.candidates.push(candidate);
+      else {
+        if (peer.candidates.length >= MAX_QUEUED_CANDIDATES) peer.candidates.shift();
+        peer.candidates.push(candidate);
+      }
       return;
     }
 
-    const description = event.signal.description;
+    const { description, offerId } = event.signal;
     if (description.type === "offer" && !peer.initiator) {
+      if (offerId !== undefined && offerId < peer.offerId) return;
       if (pc.signalingState === "stable" && pc.remoteDescription?.type === "offer"
-        && pc.remoteDescription.sdp === description.sdp && pc.localDescription?.type === "answer") {
-        this.sendSignal(peer, { kind: "description", description: pc.localDescription.toJSON() });
+        && ((offerId && offerId === peer.offerId) || pc.remoteDescription.sdp === description.sdp) && pc.localDescription?.type === "answer") {
+        this.sendSignal(peer, { kind: "description", description: pc.localDescription.toJSON(), offerId });
         return;
       }
       await pc.setRemoteDescription(description);
@@ -575,11 +678,13 @@ export class RoomConnection {
       }
       await this.updateSenders(peer);
       await pc.setLocalDescription(await pc.createAnswer());
+      if (offerId !== undefined) peer.offerId = offerId;
       if (pc.localDescription) {
-        this.sendSignal(peer, { kind: "description", description: pc.localDescription.toJSON() });
+        this.sendSignal(peer, { kind: "description", description: pc.localDescription.toJSON(), offerId });
       }
       this.syncVisibleTracks(peer);
     } else if (description.type === "answer" && peer.initiator && pc.signalingState === "have-local-offer") {
+      if (offerId && offerId !== peer.offerId) return;
       await pc.setRemoteDescription(description);
       clearTimeout(peer.offerTimer);
     } else {
@@ -589,6 +694,7 @@ export class RoomConnection {
     const candidates = peer.candidates.splice(0);
     for (const candidate of candidates) {
       if (this.candidateMatches(peer, candidate)) await this.addCandidate(peer, candidate);
+      else peer.candidates.push(candidate);
     }
   }
 
@@ -609,12 +715,19 @@ export class RoomConnection {
   private updateSenders(peer: Peer) {
     peer.sourceQueue = peer.sourceQueue.then(async () => {
       if (this.peers.get(peer.id) !== peer) return;
-      await Promise.all(ROOM_SOURCES.map(async (source) => {
+      const updates = await Promise.allSettled(ROOM_SOURCES.map(async (source) => {
         const sender = peer.transceivers[source]?.sender;
         const track = this.outgoingTrack(source);
         if (sender && sender.track !== track) await sender.replaceTrack(track);
       }));
-    }).catch((error: unknown) => this.report(error));
+      const failed = updates.find((update) => update.status === "rejected");
+      if (failed) throw failed.reason;
+      peer.retrySourcesAt = undefined;
+    }).catch((error: unknown) => {
+      if (this.peers.get(peer.id) !== peer) return;
+      peer.retrySourcesAt = Date.now() + MAX_POLL_DELAY;
+      this.report(error);
+    });
     return peer.sourceQueue;
   }
 
@@ -636,19 +749,85 @@ export class RoomConnection {
 
   private syncVisibleTracks(peer: Peer) {
     if (this.peers.get(peer.id) !== peer) return;
+    const connected = peer.pc.connectionState === "connected";
+    const now = Date.now();
+    let missing = false;
     for (const source of ROOM_SOURCES) {
-      const track = peer.transceivers[source]?.receiver.track;
-      const visible = peer.activeSources.has(source) && track?.readyState === "live" ? track : null;
+      const receiver = peer.transceivers[source]?.receiver;
+      const track = receiver?.track;
+      let sample = peer.reception.get(source);
+      if (!connected || !peer.activeSources.has(source) || !track || track.muted || track.readyState !== "live") {
+        peer.reception.delete(source);
+        sample = undefined;
+      } else if (sample?.receiver !== receiver) {
+        sample = { receiver, since: now, lastProgress: now, flowing: false };
+        peer.reception.set(source, sample);
+      }
+      if (peer.activeSources.has(source) && !sample?.flowing) missing = true;
+      const visible = sample?.flowing && track ? track : null;
       if (visible === (peer.visibleTracks[source] ?? null)) continue;
       peer.visibleTracks[source] = visible;
       this.callbacks.onTrack?.(peer.id, source, visible);
     }
+    if (peer.reception.size && !peer.mediaTimer && !peer.checkingMedia) void this.checkReceivedMedia(peer);
+    if ((connected && !missing) || peer.mediaState === "connected") peer.waitingSince = now;
+    const timedOut = now - peer.waitingSince >= MEDIA_TIMEOUT
+      || [...peer.reception.values()].some((sample) => !sample.flowing && now - sample.lastProgress >= MEDIA_TIMEOUT);
+    let state: PeerMediaState;
+    if (connected) state = missing ? (timedOut ? "missing-media" : "waiting-media") : "connected";
+    else if (timedOut || peer.pc.connectionState === "failed") state = "unavailable";
+    else state = peer.pc.connectionState === "disconnected" ? "reconnecting" : "connecting";
+    if (state !== peer.mediaState) {
+      peer.mediaState = state;
+      this.callbacks.onPeerState?.(peer.id, state);
+    }
+    const stuck = peer.pc.connectionState === "failed" || peer.pc.connectionState === "disconnected"
+      || ((peer.pc.connectionState === "new" || peer.pc.connectionState === "connecting") && timedOut);
+    if (stuck && peer.pc.signalingState === "stable" && now >= peer.nextIceAttempt) {
+      peer.nextIceAttempt = now + MEDIA_TIMEOUT;
+      if (peer.initiator) void this.createOffer(peer, Boolean(peer.pc.remoteDescription)).catch((error: unknown) => this.report(error));
+      else if (peer.supportsRestart) void this.sendSignal(peer, { kind: "restart" });
+    }
+  }
+
+  private async checkReceivedMedia(peer: Peer) {
+    peer.checkingMedia = true;
+    await Promise.allSettled([...peer.reception].map(async ([source, sample]) => {
+      const stats = await sample.receiver.getStats();
+      if (peer.reception.get(source) !== sample) return;
+      let count = 0;
+      let lastPacket = 0;
+      for (const entry of stats.values()) {
+        if (entry.type !== "inbound-rtp") continue;
+        count += entry.framesDecoded ?? entry.packetsReceived ?? 0;
+        lastPacket = Math.max(lastPacket, entry.lastPacketReceivedTimestamp ?? 0);
+      }
+      const now = Date.now();
+      // Counters are cumulative across replaceTrack and ICE restarts. Require evidence from this activation.
+      const advanced = sample.count !== undefined && count > sample.count;
+      if (advanced || (source !== "camera" && sample.count === undefined && count > 0 && lastPacket >= sample.since)) {
+        sample.flowing = true;
+        sample.lastProgress = now;
+      } else if ((source === "camera" || source === "microphone") && now - sample.lastProgress >= MEDIA_TIMEOUT) {
+        sample.flowing = false;
+      }
+      // A stationary screen can legitimately send no new frames for a long interval.
+      sample.count = count;
+    }));
+    peer.checkingMedia = false;
+    if (this.peers.get(peer.id) !== peer) return;
+    peer.mediaTimer = setTimeout(() => {
+      peer.mediaTimer = undefined;
+      this.syncVisibleTracks(peer);
+    }, [...peer.reception.values()].some((sample) => !sample.flowing && Date.now() - sample.since < MEDIA_TIMEOUT) ? 300 : 1500);
+    this.syncVisibleTracks(peer);
   }
 
   private closePeer(peer: Peer) {
     this.peers.delete(peer.id);
+    this.callbacks.onPeerState?.(peer.id, null);
     clearTimeout(peer.offerTimer);
-    clearTimeout(peer.restartTimer);
+    clearTimeout(peer.mediaTimer);
     peer.pc.close();
     for (const source of ROOM_SOURCES) {
       if (peer.visibleTracks[source]) this.callbacks.onTrack?.(peer.id, source, null);

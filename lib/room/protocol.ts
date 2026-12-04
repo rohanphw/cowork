@@ -16,6 +16,8 @@ export interface RoomParticipant {
   status: "pending" | "approved";
   connectionVersion: number;
   sources: RoomSource[];
+  supportsIceRestartRequest?: boolean;
+  online?: boolean;
 }
 
 export interface RoomSnapshot {
@@ -23,16 +25,19 @@ export interface RoomSnapshot {
   hostId: string;
   expiresAt: number;
   serverTime: number;
+  hostOnline?: boolean;
   participants: RoomParticipant[];
 }
 
 export interface RoomCredentials {
+  connectionVersion?: number;
   code: string;
   token: string;
 }
 
 export type RoomSignal =
-  | { kind: "description"; description: RTCSessionDescriptionInit }
+  | { kind: "restart" }
+  | { kind: "description"; description: RTCSessionDescriptionInit; offerId?: number }
   | { kind: "candidate"; candidate: RTCIceCandidateInit };
 
 export type RoomEvent =
@@ -53,6 +58,7 @@ export interface RoomPoll {
   snapshot: RoomSnapshot;
   events: RoomEvent[];
   iceServers?: RTCIceServer[];
+  iceConfigInvalid?: boolean;
 }
 
 export function normalizeRoomCode(code: string) {

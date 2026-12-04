@@ -118,6 +118,7 @@
 .layout-options button[aria-pressed="true"] { color: var(--cream); border-color: var(--cream); background: var(--studio-raised); }
 .spotlight-select { margin-top: 9px; font-size: 11px; }
 .room-error { display: flex; justify-content: space-between; gap: 7px; align-items: center; margin-top: 0; }
+.call-audio { position: fixed; bottom: 14px; left: 14px; z-index: 40; }
 .remote-audio { display: contents; }
 .enable-audio { display: inline-flex; gap: 6px; align-items: center; color: var(--cream); background: var(--studio-raised); border: 1px solid var(--control-line); border-radius: 5px; padding: 7px; margin: 0 4px 4px 0; font-size: 12px; }
 .guest-transfer { margin-top: 8px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; background: var(--studio-raised); border: 1px solid var(--line); border-radius: 6px; color: var(--pending); font-size: 13px; }

@@ -23,14 +23,32 @@ export type RoomCommand =
   | { type: "stop"; id: string; durationMs: number; at?: number }
   | ({ type: "layout" } & StudioStage);
 
-type Session = { credentials: RoomCredentials; projectId?: string; devices?: Device[] };
+export type CaptureControl = Extract<RoomCommand, { type: "capture" | "stop" }>;
+export type Session = { credentials: RoomCredentials; projectId?: string; devices?: Device[]; intent?: CaptureControl; stage?: StudioStage };
+
+function readSession(value: unknown): Session | undefined {
+  if (!value || typeof value !== "object") return;
+  const saved = value as Partial<Session>;
+  const auth = saved.credentials;
+  if (!auth || typeof auth.code !== "string" || !/^[2-9A-HJ-NP-Z]{8}$/.test(auth.code)
+    || typeof auth.token !== "string" || !/^[0-9a-f]{64}$/.test(auth.token)) return;
+  const intent = readCommand(saved.intent);
+  const stage = readCommand({ ...saved.stage, type: "layout" });
+  return {
+    credentials: { code: auth.code, token: auth.token, connectionVersion: Number.isSafeInteger(auth.connectionVersion) ? auth.connectionVersion : undefined },
+    projectId: typeof saved.projectId === "string" ? saved.projectId : undefined,
+    devices: Array.isArray(saved.devices) ? saved.devices.filter((d) => d === "camera" || d === "microphone" || d === "screen") : undefined,
+    intent: intent?.type === "capture" || intent?.type === "stop" ? intent : undefined,
+    stage: stage?.type === "layout" ? stage : undefined,
+  };
+}
 
 const savedRoomKey = (code: string) => `cowork.rejoin.${code.toUpperCase().replace(/[\s-]/g, "")}`;
 
 export function getSession(): Session | undefined {
   try {
     const stored = sessionStorage.getItem(sessionKey);
-    return stored ? JSON.parse(stored) as Session : undefined;
+    return stored ? readSession(JSON.parse(stored)) : undefined;
   } catch {
     return undefined;
   }
@@ -47,6 +65,7 @@ export function setSession(session?: Session) {
 
 export function saveGuestSession(session: Session, expiresAt: number) {
   try {
+    if (newerGuestSession(session.credentials)) return;
     localStorage.setItem(savedRoomKey(session.credentials.code), JSON.stringify({ ...session, expiresAt }));
   } catch {
     // Reopening still works from the original tab's session storage.
@@ -59,15 +78,26 @@ export function getGuestSession(code: string): Session | undefined {
     const raw = localStorage.getItem(key);
     if (!raw) return;
     const saved = JSON.parse(raw) as Session & { expiresAt: number };
-    if (saved.expiresAt > Date.now()) return saved;
+    const session = readSession(saved);
+    if (saved?.expiresAt > Date.now() && session?.credentials.code === code.toUpperCase().replace(/[\s-]/g, "")) return session;
     localStorage.removeItem(key);
   } catch {
     return undefined;
   }
 }
 
-export function removeGuestSession(code: string) {
-  try { localStorage.removeItem(savedRoomKey(code)); } catch {}
+function newerGuestSession(credentials: RoomCredentials) {
+  const other = getGuestSession(credentials.code)?.credentials;
+  return other?.token === credentials.token && (other.connectionVersion ?? 0) > (credentials.connectionVersion ?? 0);
+}
+
+export function removeGuestSession(credentials: RoomCredentials) {
+  try {
+    const saved = getGuestSession(credentials.code)?.credentials;
+    if (saved?.token === credentials.token && (saved.connectionVersion ?? 0) <= (credentials.connectionVersion ?? 0)) {
+      localStorage.removeItem(savedRoomKey(credentials.code));
+    }
+  } catch {}
 }
 
 function readCaptureTiming(value: unknown): CaptureTiming | undefined {
