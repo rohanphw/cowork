@@ -151,6 +151,7 @@ export function connectRecordingChannel(options: TransferOptions) {
 
   async function sendTrack(track: RecordingTrack) {
     const id = track.id;
+    const durationMs = Math.floor(track.durationMs);
     let remote = progress.get(id);
     if (!remote) {
       const { kind, label, mimeType, offsetMs } = track;
@@ -171,7 +172,7 @@ export function connectRecordingChannel(options: TransferOptions) {
       if (!data) throw new Error("A local recording chunk is missing.");
       if (disposed || channel.readyState !== "open") return;
       const saved = request(
-        { type: "chunk", id, index, byteLength: data.size, durationMs: track.durationMs },
+        { type: "chunk", id, index, byteLength: data.size, durationMs },
         "saved",
         (reply) => reply.type === "saved" && reply.id === id && reply.index === index,
       );
@@ -192,7 +193,7 @@ export function connectRecordingChannel(options: TransferOptions) {
 
     if (track.complete && !remote.complete) {
       await request(
-        { type: "finish", id, chunkCount: track.chunkCount, durationMs: track.durationMs }, "finished",
+        { type: "finish", id, chunkCount: track.chunkCount, durationMs }, "finished",
         (reply) => "id" in reply && reply.id === id,
       );
       remote.complete = true;

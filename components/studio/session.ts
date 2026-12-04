@@ -1,5 +1,6 @@
 import type { RecordingProject } from "@/lib/recording";
 import type { RoomCredentials } from "@/lib/room/protocol";
+import type { Device } from "./useLocalSources";
 
 const sessionKey = "cowork.room";
 
@@ -22,7 +23,7 @@ export type RoomCommand =
   | { type: "stop"; id: string; durationMs: number; at?: number }
   | ({ type: "layout" } & StudioStage);
 
-type Session = { credentials: RoomCredentials; projectId?: string };
+type Session = { credentials: RoomCredentials; projectId?: string; devices?: Device[] };
 
 const savedRoomKey = (code: string) => `cowork.rejoin.${code.toUpperCase().replace(/[\s-]/g, "")}`;
 

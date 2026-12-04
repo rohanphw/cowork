@@ -23,6 +23,7 @@ interface RoomCallbacks {
   onChannel?(peerId: string, channel: RTCDataChannel): void;
   onControl?(data: unknown): void;
   onScreenRejected?(error: Error): void;
+  onReconnecting?(reconnecting: boolean): void;
   onError?(error: Error): void;
   onClose?(reason: Error): void;
 }
@@ -47,14 +48,23 @@ type Peer = {
 const CHANNEL_LABEL = "cowork-recording";
 const POLL_DELAY = 550;
 const MAX_POLL_DELAY = 2500;
+const REQUEST_TIMEOUT = 7_000;
 const RESTART_DELAY = 4500;
 const MAX_QUEUED_CANDIDATES = 128;
 const VIDEO_BITRATE = { camera: 650_000, screen: 1_500_000 };
 
 class RoomRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
+
+  get retryable() {
+    return this.status === 0 || this.status === 408 || this.status === 429 || this.status >= 500;
+  }
+}
+
+export function canRetryRoomRequest(error: unknown) {
+  return error instanceof RoomRequestError && error.retryable;
 }
 
 function jsonPost(data: Record<string, unknown>, headers: Record<string, string> = {}): RequestInit {
@@ -66,12 +76,38 @@ function jsonPost(data: Record<string, unknown>, headers: Record<string, string>
 }
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, cache: "no-store" });
+  const headers = new Headers(init?.headers);
+  const deployment = typeof document === "undefined" ? undefined : document.documentElement.dataset.dplId;
+  if (deployment) headers.set("X-Deployment-Id", deployment);
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, headers, signal, cache: "no-store" });
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    throw new RoomRequestError(0, "Couldn’t reach the room. Check your connection and try again.");
+  }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new RoomRequestError(response.status, data?.error ?? "Could not reach the room. Try again.");
+    if (typeof data?.error === "string") throw new RoomRequestError(response.status, data.error, data.code);
+    throw new RoomRequestError(0, "Couldn’t reach the room. Try again.");
   }
+  if (!data || typeof data !== "object") throw new RoomRequestError(0, "The room returned an incomplete response. Try again.");
   return data as T;
+}
+
+async function retryRequest<T>(request: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (const delay of [250, 750]) {
+    try {
+      return await request();
+    } catch (error) {
+      if (signal?.aborted || !canRetryRoomRequest(error)) throw error;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    signal?.throwIfAborted();
+  }
+  return request();
 }
 
 function checkBrowser() {
@@ -93,7 +129,7 @@ export class RoomConnection {
   serverTimeOffset = 0;
   snapshot: RoomSnapshot;
 
-  private readonly version: number;
+  private version: number;
   private readonly callbacks: RoomCallbacks;
   private readonly abort = new AbortController();
   private readonly peers = new Map<string, Peer>();
@@ -105,10 +141,12 @@ export class RoomConnection {
   private fastestRoundTrip = Infinity;
   private latestClockSample = 0;
   private pollFailures = 0;
+  private resyncId?: string;
   private sources: RoomSources = {};
-  private presence = "";
+  private presence: string | undefined = "";
   private screenApproved = false;
-  private presenceQueue = Promise.resolve();
+  private publishingPresence = false;
+  private controlQueue = Promise.resolve();
 
   private constructor(session: RoomSession, callbacks: RoomCallbacks, requestedAt: number) {
     this.code = session.code;
@@ -144,10 +182,10 @@ export class RoomConnection {
   static async resume(credentials: RoomCredentials, callbacks: RoomCallbacks = {}) {
     checkBrowser();
     const requestedAt = Date.now();
-    const session = await api<RoomSession>(path(credentials.code), jsonPost(
+    const session = await retryRequest(() => api<RoomSession>(path(credentials.code), jsonPost(
       { action: "resume" },
       { Authorization: `Bearer ${credentials.token}` },
-    ));
+    )));
     return new RoomConnection(session, callbacks, requestedAt);
   }
 
@@ -173,7 +211,11 @@ export class RoomConnection {
         try { channel.send(message); } catch { /* The room poll still carries the command. */ }
       }
     }
-    await this.action({ action: "control", data });
+    const result = this.controlQueue.then(() => retryRequest(
+      () => this.action({ action: "control", data }), this.abort.signal,
+    ));
+    this.controlQueue = result.then(() => undefined, () => undefined);
+    await result;
   }
 
   setSources(sources: RoomSources) {
@@ -251,7 +293,6 @@ export class RoomConnection {
     if (fingerprint === this.fingerprint) return;
     this.fingerprint = fingerprint;
     this.callbacks.onRoom?.(snapshot);
-    this.publishPresence();
   }
 
   private refresh() {
@@ -265,16 +306,24 @@ export class RoomConnection {
     if (this.closed) return;
     const requestedAt = Date.now();
     try {
+      if (this.resyncId) {
+        await this.reopenEventStream(this.resyncId);
+        if (this.pollFailures) this.callbacks.onReconnecting?.(false);
+        this.pollFailures = 0;
+        return;
+      }
       const params = new URLSearchParams({ after: String(this.cursor), ice: this.iceServers ? "0" : "1" });
       const reply = await api<RoomPoll>(`${path(this.code)}?${params}`, {
         signal: this.abort.signal,
         headers: this.headers(),
       });
       if (this.closed) return;
+      if (this.pollFailures) this.callbacks.onReconnecting?.(false);
       this.pollFailures = 0;
       this.updateClock(reply.snapshot.serverTime, requestedAt);
       if (reply.iceServers) this.iceServers = reply.iceServers;
       this.notifyRoom(reply.snapshot);
+      this.publishPresence();
       this.reconcilePeers();
       for (const event of reply.events) {
         this.cursor = event.id;
@@ -286,14 +335,15 @@ export class RoomConnection {
       }
     } catch (error) {
       if (this.closed) return;
-      if (error instanceof RoomRequestError && [401, 403, 404, 409].includes(error.status)) {
-        this.report(error);
+      if (error instanceof RoomRequestError && error.code === "room_events_missed") {
+        this.resyncId = crypto.randomUUID();
+      } else if (error instanceof RoomRequestError && [401, 403, 404, 409].includes(error.status)) {
         this.close();
         this.callbacks.onClose?.(error);
         return;
       }
       this.pollFailures += 1;
-      if (this.pollFailures === 3) this.report(new Error("Trying to reconnect to the room."));
+      if (this.pollFailures === 1) this.callbacks.onReconnecting?.(true);
     } finally {
       if (!this.closed) {
         this.timer = setTimeout(() => void this.poll(), this.pollFailures ? MAX_POLL_DELAY : POLL_DELAY);
@@ -301,25 +351,46 @@ export class RoomConnection {
     }
   }
 
+  private async reopenEventStream(resyncId: string) {
+    const session = await this.action<RoomSession>({ action: "resume", resyncId });
+    if (this.closed) return;
+    this.resyncId = undefined;
+    this.version = session.connectionVersion;
+    this.cursor = 0;
+    this.presence = "";
+    this.screenApproved = false;
+    for (const peer of this.peers.values()) this.closePeer(peer);
+    this.notifyRoom(session.snapshot);
+    this.publishPresence();
+  }
+
   private publishPresence() {
-    if (this.snapshot.participants.find((member) => member.id === this.participantId)?.status !== "approved") return;
-    this.presenceQueue = this.presenceQueue.then(async () => {
-      if (this.closed) return;
-      const sources = ROOM_SOURCES.filter((source) => Boolean(this.sources[source]));
-      const presence = sources.join(",");
-      if (presence === this.presence) return;
-      try {
-        await this.action({ action: "sources", sources });
-        this.presence = presence;
-        this.screenApproved = sources.includes("screen");
-        for (const peer of this.peers.values()) this.updateSenders(peer);
-      } catch (error: unknown) {
-        if (!(error instanceof RoomRequestError) || error.status !== 423) throw error;
+    if (this.closed || this.publishingPresence || this.snapshot.participants.find((member) => member.id === this.participantId)?.status !== "approved") return;
+    const sources = ROOM_SOURCES.filter((source) => Boolean(this.sources[source]));
+    const presence = sources.join(",");
+    if (presence === this.presence) return;
+    const version = this.version;
+    this.publishingPresence = true;
+    let reconcile = false;
+    void this.action({ action: "sources", sources }).then(() => {
+      if (this.closed || version !== this.version) return;
+      this.presence = presence;
+      this.screenApproved = sources.includes("screen");
+      for (const peer of this.peers.values()) this.updateSenders(peer);
+      reconcile = true;
+    }).catch((error: unknown) => {
+      if (this.closed || version !== this.version) return;
+      if (error instanceof RoomRequestError && error.status === 423) {
         this.setSources({ ...this.sources, screen: null, screenAudio: null });
         if (this.callbacks.onScreenRejected) this.callbacks.onScreenRejected(error);
         else this.report(error);
-      }
-    }).catch((error: unknown) => this.report(error));
+        reconcile = true;
+      } else if (canRetryRoomRequest(error)) this.presence = undefined;
+      else this.report(error);
+    }).finally(() => {
+      this.publishingPresence = false;
+      if (reconcile) this.publishPresence();
+    });
   }
 
   private reconcilePeers() {
@@ -459,8 +530,10 @@ export class RoomConnection {
 
   private sendSignal(peer: Peer, signal: RoomSignal) {
     peer.signalQueue = peer.signalQueue.then(async () => {
-      if (this.peers.get(peer.id) !== peer) return;
-      await this.action({ action: "signal", to: peer.id, toVersion: peer.version, signal });
+      await retryRequest(async () => {
+        if (this.peers.get(peer.id) !== peer) return;
+        await this.action({ action: "signal", to: peer.id, toVersion: peer.version, signal });
+      }, this.abort.signal);
     }).catch((error: unknown) => {
       if (error instanceof RoomRequestError && [404, 409].includes(error.status)) return;
       this.report(error);
@@ -485,6 +558,11 @@ export class RoomConnection {
 
     const description = event.signal.description;
     if (description.type === "offer" && !peer.initiator) {
+      if (pc.signalingState === "stable" && pc.remoteDescription?.type === "offer"
+        && pc.remoteDescription.sdp === description.sdp && pc.localDescription?.type === "answer") {
+        this.sendSignal(peer, { kind: "description", description: pc.localDescription.toJSON() });
+        return;
+      }
       await pc.setRemoteDescription(description);
       const transceivers = pc.getTransceivers();
       for (const [index, source] of ROOM_SOURCES.entries()) {

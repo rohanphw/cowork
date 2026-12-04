@@ -46,7 +46,7 @@ const state: RoomState = (runtime.coworkRoomState ??= {
 state.cleanupTimer ??= setInterval(() => cleanup(Date.now()), 15_000).unref();
 
 class RouteError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -65,7 +65,7 @@ export async function roomRoute(handle: () => Response | Promise<Response>) {
     return await handle();
   } catch (error) {
     if (error instanceof RouteError) {
-      return respond({ error: error.message }, error.status);
+      return respond({ error: error.message, code: error.code }, error.status);
     }
     if (error instanceof RoomStoreUnavailable) {
       return respond({ error: "Room signaling is temporarily unavailable. Try again shortly." }, 503);
@@ -329,7 +329,7 @@ export function pollRoom(request: Request, code: string) {
     }
     const firstEvent = member.events[0];
     if (firstEvent && firstEvent.id > after + 1) {
-      throw new RouteError(409, "This room connection needs to rejoin.");
+      throw new RouteError(409, "This room connection needs to rejoin.", "room_events_missed");
     }
     if (firstEvent && firstEvent.id <= after) member.events = member.events.filter((event) => event.id > after);
     const result: RoomPoll = { snapshot: snapshot(room, member, now), events: member.events };
@@ -347,6 +347,13 @@ function applyRoomAction(request: Request, room: Room, close: () => void, now: n
   const member = requireMember(request, room);
 
   if (data.action === "resume") {
+    const resyncId = data.resyncId;
+    if (resyncId !== undefined) {
+      if (typeof resyncId !== "string" || !/^[0-9a-f-]{36}$/i.test(resyncId)) throw new RouteError(400, "Invalid room recovery request.");
+      if (member.lastResyncId === resyncId) return respond(session(room, member, now));
+      requireVersion(request, member);
+    }
+    member.lastResyncId = resyncId;
     member.lastSeenAt = now;
     member.connectionVersion += 1;
     member.sources = [];

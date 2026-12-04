@@ -96,6 +96,7 @@ export default function RoomView({ model, onOpenEditor }: {
         <div className="studio-header-note"><span className="status-dot" /> Room {room.code}</div>
         <h1>{self ? "Waiting for the host." : "Room unavailable."}</h1>
         <p>{self ? "You’ll enter automatically once the host approves your request." : "This room has closed or the host removed your access."}</p>
+        {model.reconnecting && <p role="status">Reconnecting to the room…</p>}
         {model.error && <p className="studio-error" role="alert">{model.error}</p>}
         <Button variant="secondary" onClick={() => void model.leave()}><LogOut size={16} /> Leave room</Button>
       </section>
@@ -142,6 +143,7 @@ export default function RoomView({ model, onOpenEditor }: {
               const input = sourcesFor(participant);
               return <div key={participant.id} className="remote-audio">{input?.microphone && <MediaTrack track={input.microphone} audio />}{input?.screenAudio && <MediaTrack track={input.screenAudio} audio />}</div>;
             })}
+            {model.reconnecting && <p className="studio-header-note" role="status"><span className="status-dot" /> {isRecording ? "Reconnecting. This take stays on this device." : "Reconnecting to the room…"}</p>}
             {model.error && <div className="studio-error room-error" role="alert"><span>{model.error}</span><Button variant="bare" type="button" aria-label="Dismiss message" onClick={() => model.setError("")}><X size={16} /></Button></div>}
             {!host && takeState === "finished" && (
               <div className={`guest-transfer${model.guestStatus === "saved" ? " guest-saved" : ""}`}>

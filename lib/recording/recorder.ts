@@ -93,7 +93,7 @@ export function createRecorder(options: RecorderOptions) {
     }
 
     function elapsed() {
-      return Math.max(0, Math.min(endMs, Math.round((stopAt ?? performance.now()) - start)));
+      return Math.max(0, Math.min(Math.floor(endMs), Math.round((stopAt ?? performance.now()) - start)));
     }
 
     const done = new Promise<void>((resolve) => {

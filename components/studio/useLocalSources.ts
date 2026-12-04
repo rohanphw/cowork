@@ -98,12 +98,8 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
     }
   }
 
-  async function toggle(device: Device) {
-    if (live.current[device]) {
-      disable(device);
-      return;
-    }
-    if (acquiring.current) return;
+  async function enable(device: Device) {
+    if (live.current[device] || acquiring.current) return;
     if (!navigator.mediaDevices || (device === "screen" && !navigator.mediaDevices.getDisplayMedia)) {
       onError(device === "screen"
         ? "Screen sharing requires a supported desktop browser over HTTPS."
@@ -168,11 +164,16 @@ export function useLocalSources(onChange: (sources: Sources) => void, onError: (
     }
   }
 
+  async function toggle(device: Device) {
+    if (live.current[device]) disable(device);
+    else await enable(device);
+  }
+
   useEffect(() => () => {
     generation.current++;
     Object.values(live.current).forEach((track) => track.stop());
     live.current = {};
   }, []);
 
-  return { sources, busy, quality, chooseQuality, toggle, clear };
+  return { sources, busy, quality, chooseQuality, enable, toggle, clear };
 }
