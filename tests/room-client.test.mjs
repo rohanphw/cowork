@@ -54,7 +54,7 @@ async function hostRoom(t, { dropAction, commitBeforeDrop = false } = {}) {
   runInNewContext(clientModule, {
     exports, require: () => protocol, fetch, Date, setTimeout, clearTimeout, AbortController, AbortSignal,
     Headers, URLSearchParams, Error, TypeError, DOMException, crypto, RTCPeerConnection: class {},
-    document: { documentElement: { dataset: { dplId: "dpl_test" } } },
+    process: { env: { NEXT_PUBLIC_COWORK_DEPLOYMENT_ID: "dpl_test" } },
   });
   const connection = await exports.RoomConnection.create("Host", {
     onError: (error) => errors.push(error.message),

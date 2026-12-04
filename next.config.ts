@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   turbopack: { root: process.cwd() },
+  env: {
+    NEXT_PUBLIC_COWORK_DEPLOYMENT_ID: process.env.VERCEL_DEPLOYMENT_ID ?? "",
+  },
   async headers() {
     return [{
       source: "/:path*",

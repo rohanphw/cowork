@@ -77,7 +77,7 @@ function jsonPost(data: Record<string, unknown>, headers: Record<string, string>
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  const deployment = typeof document === "undefined" ? undefined : document.documentElement.dataset.dplId;
+  const deployment = process.env.NEXT_PUBLIC_COWORK_DEPLOYMENT_ID;
   if (deployment) headers.set("X-Deployment-Id", deployment);
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT);
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
