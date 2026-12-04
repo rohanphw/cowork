@@ -64,6 +64,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .landing-intro h1 { margin: 0; font: 400 clamp(88px, 13vw, 191px)/.78 var(--font-display); letter-spacing: -.035em; }
 .landing-intro em { display: block; color: var(--accent); font-weight: 400; }
 .landing-intro > p { margin: clamp(20px, 4vw, 34px) 0 0; max-width: 37ch; color: var(--studio-muted); font-size: clamp(16px, 1.7vw, 20px); line-height: 1.55; }
+.landing-intro .landing-source { max-width: 48ch; margin-top: 14px; font-size: 14px; }
+.landing-source a { color: var(--cream); text-decoration: underline; text-underline-offset: .2em; }
+.landing-source a:hover { color: var(--accent); }
 .hero-actions { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 18px; align-self: end; }
 .landing .hero-actions > [data-slot="button"] { min-height: 54px; justify-content: space-between; font-size: 15px; }
 .landing .hero-join a { display: flex; justify-content: space-between; min-height: 49px; font-size: 14px; }

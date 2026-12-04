@@ -41,6 +41,11 @@ export default function Home() {
         <div className="landing-intro">
           <h1 id="hero-title">Record <em>together.</em></h1>
           <p>A browser studio for demos, walkthroughs, and videos you make with friends.</p>
+          <p className="landing-source">
+            <a href="https://github.com/rohanphw/cowork#host-your-own-cowork">Host your own instance</a>
+            {", or ask your agent to review the "}
+            <a href="https://github.com/rohanphw/cowork">code on GitHub</a> before you record.
+          </p>
         </div>
         <div className="hero-actions">
           <Button asChild><Link href="/studio">Start a room <ArrowRight size={18} /></Link></Button>
